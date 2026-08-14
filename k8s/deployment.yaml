@@ -1,0 +1,305 @@
+---
+# Dispatcher Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nexusai-dispatcher
+  namespace: default
+  labels:
+    app: nexusai-dispatcher
+spec:
+  replicas: 2  # Active-Active，共享 Kafka Consumer Group
+  selector:
+    matchLabels:
+      app: nexusai-dispatcher
+  template:
+    metadata:
+      labels:
+        app: nexusai-dispatcher
+    spec:
+      containers:
+      - name: dispatcher
+        image: nexusai-dispatcher:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8080
+          name: api
+          protocol: TCP
+        env:
+        - name: KAFKA_BOOTSTRAP
+          value: "kafka:9092"
+        - name: KAFKA_INPUT_TOPIC
+          value: "model_analyse"
+        - name: KAFKA_RESULT_TOPIC
+          value: "model_analyse_result"
+        - name: KAFKA_CONSUMER_GROUP
+          value: "nexusai-dispatcher"
+        - name: KAFKA_MAX_CONCURRENT
+          value: "16"
+        - name: KAFKA_SESSION_TIMEOUT_MS
+          value: "90000"
+        - name: KAFKA_HEARTBEAT_INTERVAL_MS
+          value: "30000"
+        - name: KAFKA_MAX_POLL_INTERVAL_MS
+          value: "1800000"
+        - name: DISPATCHER_API_HOST
+          value: "0.0.0.0"
+        - name: DISPATCHER_API_PORT
+          value: "8080"
+        - name: DISPATCHER_HEARTBEAT_TIMEOUT
+          value: "30"
+        - name: DISPATCHER_HEALTH_CHECK_INTERVAL
+          value: "10"
+        - name: DISPATCHER_WORKER_TIMEOUT
+          value: "60"
+        - name: DISPATCHER_WORKER_RETRIES
+          value: "3"
+        - name: DISPATCHER_CIRCUIT_FAILURES
+          value: "3"
+        - name: DISPATCHER_CIRCUIT_COOLDOWN
+          value: "30"
+        - name: WORKER_AUTH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexusai-secret
+              key: worker-auth-token
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 2
+        resources:
+          requests:
+            cpu: 500m
+            memory: 512Mi
+          limits:
+            cpu: 2000m
+            memory: 2Gi
+
+---
+# Dispatcher Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: nexusai-dispatcher
+  namespace: default
+  labels:
+    app: nexusai-dispatcher
+spec:
+  selector:
+    app: nexusai-dispatcher
+  ports:
+  - port: 8080
+    targetPort: 8080
+    protocol: TCP
+    name: api
+  type: ClusterIP
+
+---
+# Worker Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nexusai-worker
+  namespace: default
+  labels:
+    app: nexusai-worker
+spec:
+  replicas: 28  # 初始副本数，可通过 HPA 动态调整
+  selector:
+    matchLabels:
+      app: nexusai-worker
+  template:
+    metadata:
+      labels:
+        app: nexusai-worker
+    spec:
+      containers:
+      - name: worker
+        image: nexusai-inference:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8080
+          name: http
+          protocol: TCP
+        env:
+        - name: HOSTNAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: DISPATCHER_URL
+          value: "http://nexusai-dispatcher:8080"
+        - name: WORKER_SERVICE_NAME
+          value: "nexusai-worker"
+        - name: WORKER_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: WORKER_PORT
+          value: "8080"
+        - name: WORKER_MAX_CONCURRENT
+          value: "16"
+        - name: WORKER_DRAIN_DELAY
+          value: "5"
+        - name: WORKER_SHUTDOWN_TIMEOUT
+          value: "90"
+        - name: WORKER_HEARTBEAT_INTERVAL
+          value: "5"
+        - name: WORKER_AUTH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexusai-secret
+              key: worker-auth-token
+        - name: TRITON_SERVER
+          value: "triton-server:8001"
+        - name: MILVUS_CLIENT
+          value: "http://milvus:19530"
+        - name: EOS_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: eos-secret
+              key: access-key
+        - name: EOS_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: eos-secret
+              key: secret-key
+        - name: EOS_ENDPOINT
+          value: "https://eos-ningbo-1-internal.cmecloud.cn"
+        - name: EOS_BUCKET
+          value: "aisf-back-lsyd"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 60
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 2
+        resources:
+          requests:
+            cpu: 2000m
+            memory: 4Gi
+            nvidia.com/gpu: 1
+          limits:
+            cpu: 4000m
+            memory: 8Gi
+            nvidia.com/gpu: 1
+        volumeMounts:
+        - name: search-pic
+          mountPath: /ai/capture/back/search_pic
+      volumes:
+      - name: search-pic
+        hostPath:
+          path: /ai/capture/back/search_pic
+          type: DirectoryOrCreate
+      terminationGracePeriodSeconds: 120  # 给足时间排空任务
+
+---
+# Worker Headless Service (for Pod DNS)
+apiVersion: v1
+kind: Service
+metadata:
+  name: nexusai-worker
+  namespace: default
+  labels:
+    app: nexusai-worker
+spec:
+  clusterIP: None  # Headless service
+  selector:
+    app: nexusai-worker
+  ports:
+  - port: 8080
+    targetPort: 8080
+    protocol: TCP
+    name: http
+
+---
+# HPA for Worker Auto-Scaling
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: nexusai-worker-hpa
+  namespace: default
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: nexusai-worker
+  minReplicas: 20
+  maxReplicas: 50
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+      - type: Percent
+        value: 50  # 每次最多扩容 50%
+        periodSeconds: 60
+      - type: Pods
+        value: 5  # 或最多 5 个 Pod
+        periodSeconds: 60
+      selectPolicy: Max
+    scaleDown:
+      stabilizationWindowSeconds: 300  # 5分钟稳定期
+      policies:
+      - type: Pods
+        value: 2  # 每次最多缩容 2 个 Pod
+        periodSeconds: 60
+      selectPolicy: Min
+
+---
+# PodDisruptionBudget for Worker
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: nexusai-worker-pdb
+  namespace: default
+spec:
+  minAvailable: 80%  # 至少保留 80% 的 Pod 在线
+  selector:
+    matchLabels:
+      app: nexusai-worker
+
+---
+# Secret for Worker Auth Token (需要手动创建)
+# kubectl create secret generic nexusai-secret \
+#   --from-literal=worker-auth-token='your-secret-token-here' \
+#   --namespace=default
+
+# Secret for EOS Credentials (需要手动创建)
+# kubectl create secret generic eos-secret \
+#   --from-literal=access-key='your-eos-access-key' \
+#   --from-literal=secret-key='your-eos-secret-key' \
+#   --namespace=default

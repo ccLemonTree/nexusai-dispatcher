@@ -17,7 +17,9 @@ from aiokafka.errors import (
 )
 from aiokafka.structs import TopicPartition
 
+from dispatcher.api import create_management_app
 from dispatcher.producer import send_result, stop_producer
+from dispatcher.registry import WorkerRegistry
 from dispatcher.worker_client import WorkerClient, WorkerRejected
 
 logger = logging.getLogger(__name__)
@@ -197,7 +199,8 @@ class DispatcherRebalanceListener(ConsumerRebalanceListener):
 async def run_dispatcher() -> None:
     _register_signals()
     state = RebalanceEpoch()
-    workers = WorkerClient()
+    registry = WorkerRegistry()
+    workers = WorkerClient(registry)
     pending: set[asyncio.Task] = set()
     by_partition: dict[TopicPartition, asyncio.Task] = {}
 
@@ -223,7 +226,25 @@ async def run_dispatcher() -> None:
         [os.getenv("KAFKA_INPUT_TOPIC", "model_analyse")], listener=listener
     )
 
+    # Start management API server for worker registration
+    from aiohttp import web
+    management_app = create_management_app(registry)
+    management_runner = web.AppRunner(management_app, handle_signals=False)
+    await management_runner.setup()
+    management_host = os.getenv("DISPATCHER_API_HOST", "0.0.0.0")
+    management_port = int(os.getenv("DISPATCHER_API_PORT", "8080"))
+    management_site = web.TCPSite(
+        management_runner, host=management_host, port=management_port
+    )
+    await management_site.start()
+    logger.info(
+        "Dispatcher management API listening on %s:%s",
+        management_host,
+        management_port,
+    )
+
     started = False
+    await registry.start()
     await workers.start()
     try:
         await asyncio.wait_for(
@@ -289,5 +310,7 @@ async def run_dispatcher() -> None:
         if started:
             await consumer.stop()
         await workers.close()
+        await registry.stop()
+        await management_runner.cleanup()
         await stop_producer()
         logger.info("NexusAi Dispatcher stopped")

@@ -4,9 +4,12 @@ import asyncio
 import logging
 import os
 import time
-from itertools import cycle
+from typing import TYPE_CHECKING
 
 import aiohttp
+
+if TYPE_CHECKING:
+    from dispatcher.registry import WorkerRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -57,18 +60,8 @@ class CircuitBreaker:
 
 
 class WorkerClient:
-    def __init__(self) -> None:
-        configured = os.getenv(
-            "DISPATCHER_WORKER_URLS", "http://nexusai-worker:8080"
-        )
-        self.urls = tuple(
-            url.strip().rstrip("/")
-            for url in configured.split(",")
-            if url.strip()
-        )
-        if not self.urls:
-            raise ValueError("DISPATCHER_WORKER_URLS must contain at least one URL")
-
+    def __init__(self, registry: WorkerRegistry) -> None:
+        self.registry = registry
         self.retries = max(1, int(os.getenv("DISPATCHER_WORKER_RETRIES", "3")))
         self.timeout = float(os.getenv("DISPATCHER_WORKER_TIMEOUT", "60"))
         self.retry_backoff = max(
@@ -79,11 +72,11 @@ class WorkerClient:
         self.token = os.environ["WORKER_AUTH_TOKEN"]
         if not self.token:
             raise ValueError("WORKER_AUTH_TOKEN must not be empty")
-        self._urls = cycle(self.urls)
-        self._circuits = {
-            url: CircuitBreaker(failure_threshold, cooldown) for url in self.urls
-        }
+        self._circuits: dict[str, CircuitBreaker] = {}
+        self._circuits_lock = asyncio.Lock()
         self._session: aiohttp.ClientSession | None = None
+        self._failure_threshold = failure_threshold
+        self._cooldown = cooldown
 
     async def start(self) -> None:
         if self._session is None or self._session.closed:
@@ -97,12 +90,31 @@ class WorkerClient:
             await self._session.close()
             self._session = None
 
+    async def _get_or_create_circuit(self, url: str) -> CircuitBreaker:
+        """Get existing circuit breaker or create new one for this URL."""
+        async with self._circuits_lock:
+            if url not in self._circuits:
+                self._circuits[url] = CircuitBreaker(
+                    self._failure_threshold, self._cooldown
+                )
+            return self._circuits[url]
+
     def _next_available_url(self) -> str | None:
-        for _ in self.urls:
-            url = next(self._urls)
-            if self._circuits[url].allow():
-                return url
-        return None
+        """
+        Select worker with minimum in_flight tasks (least-connections).
+        Returns None if no workers available or all circuits are open.
+        """
+        url = self.registry.select_least_loaded()
+        if url is None:
+            return None
+
+        # Check if circuit allows request
+        circuit = self._circuits.get(url)
+        if circuit is not None and not circuit.allow():
+            logger.warning("Selected worker circuit is open url=%s", url)
+            return None
+
+        return url
 
     async def process(self, raw: bytes, task_id: str) -> dict:
         await self.start()
@@ -113,8 +125,13 @@ class WorkerClient:
         for attempt in range(1, self.retries + 1):
             url = self._next_available_url()
             if url is None:
-                raise WorkerUnavailable("all worker circuits are open") from last_error
-            circuit = self._circuits[url]
+                raise WorkerUnavailable("no workers available or all circuits open") from last_error
+
+            circuit = await self._get_or_create_circuit(url)
+
+            # Increment in_flight before sending
+            self.registry.increment_in_flight(url)
+
             try:
                 assert self._session is not None
                 async with self._session.post(
@@ -125,6 +142,7 @@ class WorkerClient:
                         if not isinstance(result, dict):
                             raise WorkerUnavailable("worker returned a non-object result")
                         circuit.succeeded()
+                        self.registry.record_success(url)
                         return result
 
                     connection = response.connection
@@ -135,7 +153,8 @@ class WorkerClient:
                     if response.status == 429 or (
                         response.status == 503 and worker_state == "draining"
                     ):
-                        circuit.capacity_rejected()
+                        # Capacity rejected: don't count as circuit failure,
+                        # but don't fully reset either (unlike original code)
                         last_error = WorkerUnavailable(
                             f"worker at capacity HTTP {response.status}: {detail}"
                         )
@@ -149,6 +168,7 @@ class WorkerClient:
                         continue
                     if response.status in {400, 413, 415, 422}:
                         circuit.succeeded()
+                        self.registry.record_error(url)
                         raise WorkerRejected(response.status, detail)
                     raise WorkerUnavailable(
                         f"worker returned HTTP {response.status}: {detail}"
@@ -163,6 +183,7 @@ class WorkerClient:
             ) as error:
                 last_error = error
                 circuit.failed()
+                self.registry.record_error(url)
                 logger.warning(
                     "Worker request failed task_id=%s attempt=%s/%s url=%s: %s",
                     task_id,
@@ -175,5 +196,8 @@ class WorkerClient:
                     await asyncio.sleep(
                         min(self.retry_backoff * (2 ** (attempt - 1)), 1.0)
                     )
+            finally:
+                # Always decrement in_flight
+                self.registry.decrement_in_flight(url)
 
         raise WorkerUnavailable(f"all worker attempts failed for {task_id}") from last_error
