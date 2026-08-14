@@ -1,0 +1,176 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nexusai-dispatcher
+  namespace: default
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: nexusai-dispatcher
+  template:
+    metadata:
+      labels:
+        app: nexusai-dispatcher
+    spec:
+      containers:
+      - name: dispatcher
+        image: nexusai-dispatcher:latest
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: KAFKA_BOOTSTRAP
+          value: "kafka:9092"
+        - name: KAFKA_INPUT_TOPIC
+          value: "model_analyse"
+        - name: KAFKA_RESULT_TOPIC
+          value: "model_analyse_result"
+        - name: KAFKA_CONSUMER_GROUP
+          value: "nexusai-dispatcher"
+        - name: DISPATCHER_MAX_IN_FLIGHT
+          value: "448"
+        - name: DISPATCHER_LOW_WATERMARK
+          value: "360"
+        - name: WORKER_SERVICE_HOST
+          value: "nexusai-worker.default.svc.cluster.local"
+        - name: WORKER_SERVICE_PORT
+          value: "8080"
+        - name: WORKER_DISCOVERY_INTERVAL
+          value: "3"
+        - name: DISPATCHER_WORKER_TIMEOUT
+          value: "120"
+        - name: DISPATCHER_WORKER_RETRIES
+          value: "5"
+        - name: DISPATCHER_CIRCUIT_FAILURES
+          value: "3"
+        - name: DISPATCHER_CIRCUIT_COOLDOWN
+          value: "30"
+        - name: WORKER_AUTH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexusai-secret
+              key: worker-auth-token
+        resources:
+          requests:
+            cpu: 500m
+            memory: 512Mi
+          limits:
+            cpu: 2000m
+            memory: 2Gi
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nexusai-worker
+  namespace: default
+spec:
+  replicas: 28
+  selector:
+    matchLabels:
+      app: nexusai-worker
+  template:
+    metadata:
+      labels:
+        app: nexusai-worker
+    spec:
+      terminationGracePeriodSeconds: 120
+      containers:
+      - name: worker
+        image: nexusai-inference:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8080
+          name: http
+        env:
+        - name: WORKER_PORT
+          value: "8080"
+        - name: WORKER_MAX_CONCURRENT
+          value: "16"
+        - name: WORKER_DRAIN_DELAY
+          value: "5"
+        - name: WORKER_SHUTDOWN_TIMEOUT
+          value: "90"
+        - name: WORKER_AUTH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: nexusai-secret
+              key: worker-auth-token
+        - name: TRITON_SERVER
+          value: "triton-server:8001"
+        - name: MILVUS_CLIENT
+          value: "http://milvus:19530"
+        - name: EOS_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: eos-secret
+              key: access-key
+        - name: EOS_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: eos-secret
+              key: secret-key
+        - name: EOS_ENDPOINT
+          value: "https://eos-ningbo-1-internal.cmecloud.cn"
+        - name: EOS_BUCKET
+          value: "aisf-back-lsyd"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 60
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 2
+        resources:
+          requests:
+            cpu: 2000m
+            memory: 4Gi
+            nvidia.com/gpu: 1
+          limits:
+            cpu: 4000m
+            memory: 8Gi
+            nvidia.com/gpu: 1
+        volumeMounts:
+        - name: search-pic
+          mountPath: /ai/capture/back/search_pic
+      volumes:
+      - name: search-pic
+        hostPath:
+          path: /ai/capture/back/search_pic
+          type: DirectoryOrCreate
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nexusai-worker
+  namespace: default
+spec:
+  clusterIP: None
+  selector:
+    app: nexusai-worker
+  ports:
+  - name: http
+    port: 8080
+    targetPort: 8080
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: nexusai-worker-pdb
+  namespace: default
+spec:
+  minAvailable: 80%
+  selector:
+    matchLabels:
+      app: nexusai-worker

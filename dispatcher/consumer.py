@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import signal
+from collections import deque
 from collections.abc import Callable
 
 from aiokafka import AIOKafkaConsumer
@@ -17,18 +18,29 @@ from aiokafka.errors import (
 )
 from aiokafka.structs import TopicPartition
 
-from dispatcher.api import create_management_app
 from dispatcher.producer import send_result, stop_producer
-from dispatcher.registry import WorkerRegistry
-from dispatcher.worker_client import WorkerClient, WorkerRejected
+from dispatcher.worker_http import WorkerClient, WorkerRejected
+from dispatcher.worker_pool import WorkerPool
 
 logger = logging.getLogger(__name__)
 
-MAX_CONCURRENT = max(1, int(os.getenv("KAFKA_MAX_CONCURRENT", "16")))
+MAX_CONCURRENT = max(
+    1, int(os.getenv("DISPATCHER_MAX_IN_FLIGHT", "448"))
+)
+LOW_WATERMARK = min(
+    MAX_CONCURRENT - 1,
+    max(0, int(os.getenv("DISPATCHER_LOW_WATERMARK", "360"))),
+)
 RETRY_BACKOFF = float(os.getenv("DISPATCHER_RETRY_BACKOFF", "2"))
 SHUTDOWN_TIMEOUT = float(os.getenv("KAFKA_SHUTDOWN_DRAIN_TIMEOUT", "90"))
 
 _shutdown = asyncio.Event()
+
+
+def _next_pause_state(in_flight: int, paused: bool) -> bool:
+    if paused:
+        return in_flight > LOW_WATERMARK
+    return in_flight >= MAX_CONCURRENT
 
 
 class RebalanceEpoch:
@@ -46,6 +58,35 @@ class RebalanceEpoch:
 
     def valid(self, epoch: int) -> bool:
         return not self.rebalancing and epoch == self.epoch
+
+
+class PartitionTracker:
+    """Commit only the longest completed prefix in Kafka fetch order."""
+
+    def __init__(self) -> None:
+        self.offsets: deque[int] = deque()
+        self.done: set[int] = set()
+        self.lock = asyncio.Lock()
+
+    def add(self, offset: int) -> None:
+        self.offsets.append(offset)
+
+    async def mark_done(self, offset: int, commit) -> bool:
+        async with self.lock:
+            self.done.add(offset)
+            frontier = None
+            for fetched_offset in self.offsets:
+                if fetched_offset not in self.done:
+                    break
+                frontier = fetched_offset
+            if frontier is None or not await commit(frontier + 1):
+                return False
+            while self.offsets:
+                completed = self.offsets.popleft()
+                self.done.discard(completed)
+                if completed == frontier:
+                    break
+            return True
 
 
 def _sasl_kwargs() -> dict:
@@ -96,69 +137,65 @@ async def _commit(
         return False
 
 
-async def _process_partition(
+async def _process_message(
+    message,
     partition: TopicPartition,
-    messages: list,
     consumer: AIOKafkaConsumer,
     workers: WorkerClient,
+    tracker: PartitionTracker,
     epoch: int,
     state: RebalanceEpoch,
 ) -> None:
-    current = None
-    try:
-        for current in messages:
-            if _shutdown.is_set() or not state.valid(epoch):
-                return
+    task_id = f"{message.topic}:{message.partition}:{message.offset}"
 
-            task_id = f"{current.topic}:{current.partition}:{current.offset}"
+    while not _shutdown.is_set() and state.valid(epoch):
+        try:
+            result = await workers.process(message.value, task_id)
+            break
+        except WorkerRejected as error:
             try:
-                result = await workers.process(current.value, task_id)
-            except WorkerRejected as error:
-                try:
-                    message_id = json.loads(current.value.decode("utf-8")).get("id", 0)
-                except (AttributeError, UnicodeDecodeError, json.JSONDecodeError):
-                    message_id = 0
-                result = {
-                    "id": message_id,
-                    "error": f"inference request rejected: HTTP {error.status} {error.detail}",
-                }
-            result["taskId"] = task_id
-
-            # Publish first. A crash before commit may duplicate taskId, but it
-            # cannot silently lose an inference result.
-            await send_result(result)
-            if not await _commit(
-                consumer, partition, current.offset + 1, epoch, state
-            ):
-                return
-
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        offset = current.offset if current is not None else "unknown"
-        logger.exception(
-            "Dispatch failed topic=%s partition=%s offset=%s",
-            partition.topic,
-            partition.partition,
-            offset,
-        )
-        if (
-            current is not None
-            and state.valid(epoch)
-            and partition in consumer.assignment()
-        ):
-            consumer.seek(partition, current.offset)
+                message_id = json.loads(message.value.decode("utf-8")).get("id", 0)
+            except (AttributeError, UnicodeDecodeError, json.JSONDecodeError):
+                message_id = 0
+            result = {
+                "id": message_id,
+                "error": (
+                    f"inference request rejected: HTTP {error.status} "
+                    f"{error.detail}"
+                ),
+            }
+            break
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Inference dispatch failed task_id=%s", task_id)
             try:
                 await asyncio.wait_for(_shutdown.wait(), timeout=RETRY_BACKOFF)
             except asyncio.TimeoutError:
                 pass
-    finally:
-        if (
-            not _shutdown.is_set()
-            and state.valid(epoch)
-            and partition in consumer.assignment()
-        ):
-            consumer.resume(partition)
+    else:
+        return
+
+    result["taskId"] = task_id
+    while not _shutdown.is_set() and state.valid(epoch):
+        try:
+            await send_result(result)
+            break
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Result publish failed task_id=%s", task_id)
+            try:
+                await asyncio.wait_for(_shutdown.wait(), timeout=RETRY_BACKOFF)
+            except asyncio.TimeoutError:
+                pass
+    else:
+        return
+
+    async def commit(offset: int) -> bool:
+        return await _commit(consumer, partition, offset, epoch, state)
+
+    await tracker.mark_done(message.offset, commit)
 
 
 class DispatcherRebalanceListener(ConsumerRebalanceListener):
@@ -167,10 +204,12 @@ class DispatcherRebalanceListener(ConsumerRebalanceListener):
         consumer: AIOKafkaConsumer,
         state: RebalanceEpoch,
         active_tasks: Callable[[], set[asyncio.Task]],
+        reset_trackers: Callable[[], None] = lambda: None,
     ) -> None:
         self.consumer = consumer
         self.state = state
         self.active_tasks = active_tasks
+        self.reset_trackers = reset_trackers
 
     async def on_partitions_revoked(self, revoked: set[TopicPartition]) -> None:
         epoch = self.state.begin()
@@ -185,6 +224,7 @@ class DispatcherRebalanceListener(ConsumerRebalanceListener):
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        self.reset_trackers()
 
     async def on_partitions_assigned(self, assigned: set[TopicPartition]) -> None:
         if assigned:
@@ -199,10 +239,10 @@ class DispatcherRebalanceListener(ConsumerRebalanceListener):
 async def run_dispatcher() -> None:
     _register_signals()
     state = RebalanceEpoch()
-    registry = WorkerRegistry()
-    workers = WorkerClient(registry)
+    worker_pool = WorkerPool()
+    workers = WorkerClient(worker_pool)
     pending: set[asyncio.Task] = set()
-    by_partition: dict[TopicPartition, asyncio.Task] = {}
+    trackers: dict[TopicPartition, PartitionTracker] = {}
 
     consumer = AIOKafkaConsumer(
         bootstrap_servers=os.getenv("KAFKA_BOOTSTRAP", "localhost:9092"),
@@ -221,30 +261,14 @@ async def run_dispatcher() -> None:
         consumer,
         state,
         lambda: {task for task in pending if not task.done()},
+        trackers.clear,
     )
     consumer.subscribe(
         [os.getenv("KAFKA_INPUT_TOPIC", "model_analyse")], listener=listener
     )
 
-    # Start management API server for worker registration
-    from aiohttp import web
-    management_app = create_management_app(registry)
-    management_runner = web.AppRunner(management_app, handle_signals=False)
-    await management_runner.setup()
-    management_host = os.getenv("DISPATCHER_API_HOST", "0.0.0.0")
-    management_port = int(os.getenv("DISPATCHER_API_PORT", "8080"))
-    management_site = web.TCPSite(
-        management_runner, host=management_host, port=management_port
-    )
-    await management_site.start()
-    logger.info(
-        "Dispatcher management API listening on %s:%s",
-        management_host,
-        management_port,
-    )
-
     started = False
-    await registry.start()
+    await worker_pool.start()
     await workers.start()
     try:
         await asyncio.wait_for(
@@ -252,13 +276,28 @@ async def run_dispatcher() -> None:
             timeout=float(os.getenv("KAFKA_STARTUP_TIMEOUT", "180")),
         )
         started = True
-        logger.info("NexusAi Dispatcher started max_concurrent=%s", MAX_CONCURRENT)
+        logger.info(
+            "NexusAi Dispatcher started high_watermark=%s low_watermark=%s",
+            MAX_CONCURRENT,
+            LOW_WATERMARK,
+        )
 
+        paused = False
         while not _shutdown.is_set():
             if state.rebalancing:
                 await asyncio.sleep(0.1)
                 continue
-            if len(pending) >= MAX_CONCURRENT:
+            should_pause = _next_pause_state(len(pending), paused)
+            if should_pause != paused:
+                assigned = consumer.assignment()
+                if assigned:
+                    if should_pause:
+                        consumer.pause(*assigned)
+                    else:
+                        consumer.resume(*assigned)
+                paused = should_pause
+
+            if paused:
                 await asyncio.wait(
                     pending, timeout=1, return_when=asyncio.FIRST_COMPLETED
                 )
@@ -269,37 +308,23 @@ async def run_dispatcher() -> None:
                 max_records=MAX_CONCURRENT - len(pending),
             )
             for partition, messages in batches.items():
-                if not messages:
-                    continue
-                existing = by_partition.get(partition)
-                if existing is not None and not existing.done():
-                    consumer.seek(partition, messages[0].offset)
-                    consumer.pause(partition)
-                    continue
-                if existing is not None:
-                    pending.discard(existing)
-                    by_partition.pop(partition, None)
-
-                consumer.pause(partition)
-                epoch = state.epoch
-                task = asyncio.create_task(
-                    _process_partition(
-                        partition, messages, consumer, workers, epoch, state
-                    ),
-                    name=f"partition-{partition.partition}-{messages[0].offset}",
-                )
-                pending.add(task)
-                by_partition[partition] = task
-
-                def remove(
-                    completed: asyncio.Task,
-                    topic_partition: TopicPartition = partition,
-                ) -> None:
-                    pending.discard(completed)
-                    if by_partition.get(topic_partition) is completed:
-                        by_partition.pop(topic_partition, None)
-
-                task.add_done_callback(remove)
+                tracker = trackers.setdefault(partition, PartitionTracker())
+                for message in messages:
+                    tracker.add(message.offset)
+                    task = asyncio.create_task(
+                        _process_message(
+                            message,
+                            partition,
+                            consumer,
+                            workers,
+                            tracker,
+                            state.epoch,
+                            state,
+                        ),
+                        name=f"partition-{partition.partition}-{message.offset}",
+                    )
+                    pending.add(task)
+                    task.add_done_callback(pending.discard)
     finally:
         if pending:
             _, unfinished = await asyncio.wait(pending, timeout=SHUTDOWN_TIMEOUT)
@@ -310,7 +335,6 @@ async def run_dispatcher() -> None:
         if started:
             await consumer.stop()
         await workers.close()
-        await registry.stop()
-        await management_runner.cleanup()
+        await worker_pool.stop()
         await stop_producer()
         logger.info("NexusAi Dispatcher stopped")

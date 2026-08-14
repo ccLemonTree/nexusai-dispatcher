@@ -23,7 +23,7 @@
 
 #### 核心模块
 
-**dispatcher/registry.py** (250+ lines)
+**dispatcher/registry.py**（250 多行）
 - `WorkerRegistry` 类：动态Worker注册表
 - 心跳超时检测（30s timeout, 10s check interval）
 - 最少连接调度算法（`select_least_loaded()`）
@@ -43,7 +43,7 @@ class WorkerRegistry:
     - get_stats()
 ```
 
-**dispatcher/api.py** (130+ lines)
+**dispatcher/api.py**（130 多行）
 - HTTP管理API服务器（aiohttp）
 - 端点：
   - `POST /register` — Worker注册
@@ -84,12 +84,12 @@ dispatcher:
 ```
 
 **k8s/deployment.yaml** (新建，300+ lines)
-- Dispatcher Deployment (2 replicas, Active-Active)
-- Dispatcher Service (ClusterIP)
+- Dispatcher Deployment（2 个副本，Active-Active）
+- Dispatcher Service（ClusterIP）
 - Worker Deployment (28 replicas初始值)
 - Worker Headless Service (Pod DNS支持)
-- HPA (20-50 replicas, CPU 70%, Memory 80%)
-- PodDisruptionBudget (minAvailable 80%)
+- HPA（20～50 个副本，CPU 70%，内存 80%）
+- PodDisruptionBudget（`minAvailable` 为 80%）
 
 #### 测试
 

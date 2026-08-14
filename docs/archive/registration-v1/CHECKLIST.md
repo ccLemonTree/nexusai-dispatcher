@@ -60,12 +60,12 @@
 ### 3. K8s部署
 
 - [x] `k8s/deployment.yaml` (300+ lines) — 包含：
-  - Dispatcher Deployment (2 replicas)
-  - Dispatcher Service (ClusterIP)
+   - Dispatcher Deployment（2 个副本）
+   - Dispatcher Service（ClusterIP）
   - Worker Deployment (28 replicas初始值)
-  - Worker Headless Service (Pod DNS)
-  - HPA (20-50 replicas)
-  - PodDisruptionBudget (minAvailable 80%)
+   - Worker Headless Service（Pod DNS）
+   - HPA（20～50 个副本）
+   - PodDisruptionBudget（`minAvailable` 为 80%）
 
 ---
 
@@ -95,7 +95,7 @@
 ### K8s集成
 
 - [x] Headless Service — clusterIP: None，支持Pod DNS
-- [x] HPA — CPU 70% / Memory 80%，20-50 replicas
+- [x] HPA — CPU 70% / 内存 80%，20～50 个副本
 - [x] PodDisruptionBudget — 至少保留80% Pod在线
 - [x] livenessProbe — `/health` 检查
 - [x] readinessProbe — `/ready` 检查（排空时返回503）
@@ -280,7 +280,7 @@ worker_request_errors = Counter('dispatcher_worker_request_errors_total', 'Worke
 worker_in_flight = Gauge('worker_in_flight_tasks', 'Worker in-flight tasks', ['worker_id'])
 ```
 
-### Grafana Dashboard
+### Grafana 仪表盘
 
 - [ ] Worker注册数量趋势
 - [ ] in_flight负载分布（热力图）
