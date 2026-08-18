@@ -49,7 +49,7 @@ Worker 不消费或发布 Kafka 消息，也不注册或发送心跳。Kubernete
 
 ## Worker 每分钟调用统计
 
-Dispatcher 在每次实际发起 Worker HTTP 请求前计数；429、超时或重试也会计入，因为它们同样消耗了 Worker 调用机会。计数仅在内存中递增，每分钟异步写入一次 CSV，正常停止时会额外刷盘，不会在请求路径写磁盘。
+Dispatcher 在每次实际发起 Worker HTTP 请求前计数；429、超时或重试也会计入，因为它们同样消耗了 Worker 调用机会。计数仅在内存中递增，每分钟异步写入一次 CSV，正常停止时会额外刷盘，不会在请求路径写磁盘。日表和分钟均固定使用 `Asia/Shanghai` 时区，不受容器默认时区影响。
 
 文件格式为 `data/worker-metrics/<dispatcher>/worker_calls_YYYY-MM-DD.csv`：
 

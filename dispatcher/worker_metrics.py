@@ -8,6 +8,10 @@ import socket
 from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+
+SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
 class WorkerCallMetrics:
@@ -35,14 +39,22 @@ class WorkerCallMetrics:
         self._lock = asyncio.Lock()
 
     def record(self, worker: str, now: datetime | None = None) -> None:
-        timestamp = now or datetime.now()
+        timestamp = now or datetime.now(SHANGHAI)
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=SHANGHAI)
+        else:
+            timestamp = timestamp.astimezone(SHANGHAI)
         self._counts[(timestamp.strftime("%Y-%m-%d %H:%M"), worker)] += 1
 
     async def flush(self, today: date | None = None) -> None:
         async with self._lock:
             counts = self._counts
             self._counts = Counter()
-        await asyncio.to_thread(self._write, counts, today or date.today())
+        await asyncio.to_thread(
+            self._write,
+            counts,
+            today or datetime.now(SHANGHAI).date(),
+        )
 
     def _write(self, counts: Counter[tuple[str, str]], today: date) -> None:
         rows_by_day: dict[str, list[tuple[str, str, int]]] = {}

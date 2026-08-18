@@ -1,6 +1,6 @@
 import csv
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -8,6 +8,26 @@ from dispatcher import worker_http
 
 
 class WorkerCallMetricsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_utc_timestamp_is_saved_in_shanghai_time(self):
+        metrics_class = getattr(worker_http, "WorkerCallMetrics", None)
+        self.assertIsNotNone(metrics_class)
+
+        with TemporaryDirectory() as directory:
+            metrics = metrics_class(directory, "dispatcher-a", retention_days=3)
+            now = datetime(2026, 8, 18, 7, 16, 30, tzinfo=timezone.utc)
+            metrics.record("http://10.0.0.1:8080", now)
+            await metrics.flush(today=date(2026, 8, 18))
+
+            path = (
+                Path(directory)
+                / "dispatcher-a"
+                / "worker_calls_2026-08-18.csv"
+            )
+            with path.open(encoding="utf-8", newline="") as file:
+                row = next(csv.DictReader(file))
+
+        self.assertEqual("2026-08-18 15:16", row["minute"])
+
     async def test_flush_writes_one_daily_row_per_worker_and_minute(self):
         metrics_class = getattr(worker_http, "WorkerCallMetrics", None)
         self.assertIsNotNone(metrics_class)
