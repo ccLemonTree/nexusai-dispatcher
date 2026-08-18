@@ -100,6 +100,53 @@ class PartitionTrackerTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ConcurrentMessageProcessingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_successful_task_logs_dispatch_and_completion(self):
+        partition = TopicPartition("input", 0)
+        message = SimpleNamespace(
+            topic="input", partition=0, offset=10, value=b'{"id": 1}'
+        )
+
+        class Workers:
+            async def process(self, _raw, _task_id):
+                return {"id": 1}
+
+        class Consumer:
+            def assignment(self):
+                return {partition}
+
+            async def commit(self, _offsets):
+                return None
+
+        async def publish(_result):
+            return None
+
+        tracker = consumer_module.PartitionTracker()
+        tracker.add(10)
+        state = RebalanceEpoch()
+        state.finish()
+
+        with (
+            patch.object(consumer_module, "send_result", new=publish),
+            self.assertLogs(consumer_module.logger, level="INFO") as logs,
+        ):
+            await consumer_module._process_message(
+                message,
+                partition,
+                Consumer(),
+                Workers(),
+                tracker,
+                state.epoch,
+                state,
+            )
+
+        output = "\n".join(logs.output)
+        self.assertIn("Task dispatched task_id=input:0:10", output)
+        self.assertIn(
+            "Task completed task_id=input:0:10 result_published=true "
+            "commit_advanced=true",
+            output,
+        )
+
     async def test_result_publish_retry_does_not_repeat_inference(self):
         partition = TopicPartition("input", 0)
         message = SimpleNamespace(

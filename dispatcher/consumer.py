@@ -147,6 +147,13 @@ async def _process_message(
     state: RebalanceEpoch,
 ) -> None:
     task_id = f"{message.topic}:{message.partition}:{message.offset}"
+    logger.info(
+        "Task dispatched task_id=%s topic=%s partition=%s offset=%s",
+        task_id,
+        message.topic,
+        message.partition,
+        message.offset,
+    )
 
     while not _shutdown.is_set() and state.valid(epoch):
         try:
@@ -195,7 +202,12 @@ async def _process_message(
     async def commit(offset: int) -> bool:
         return await _commit(consumer, partition, offset, epoch, state)
 
-    await tracker.mark_done(message.offset, commit)
+    committed = await tracker.mark_done(message.offset, commit)
+    logger.info(
+        "Task completed task_id=%s result_published=true commit_advanced=%s",
+        task_id,
+        str(committed).lower(),
+    )
 
 
 class DispatcherRebalanceListener(ConsumerRebalanceListener):
