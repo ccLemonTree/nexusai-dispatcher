@@ -28,7 +28,11 @@ x-dispatcher: &dispatcher
     DISPATCHER_CIRCUIT_FAILURES: "${DISPATCHER_CIRCUIT_FAILURES:-3}"
     DISPATCHER_CIRCUIT_COOLDOWN: "${DISPATCHER_CIRCUIT_COOLDOWN:-30}"
     DISPATCHER_RETRY_BACKOFF: "${DISPATCHER_RETRY_BACKOFF:-2}"
+    WORKER_METRICS_DIR: "${WORKER_METRICS_DIR:-/app/data/worker-metrics}"
+    WORKER_METRICS_RETENTION_DAYS: "${WORKER_METRICS_RETENTION_DAYS:-3}"
     WORKER_AUTH_TOKEN: "${WORKER_AUTH_TOKEN:?WORKER_AUTH_TOKEN is required}"
+  volumes:
+    - ./data/worker-metrics:/app/data/worker-metrics
   logging:
     driver: json-file
     options:

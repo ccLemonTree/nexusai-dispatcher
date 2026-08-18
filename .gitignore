@@ -3,4 +3,4 @@ __pycache__/
 .env
 .venv/
 logs/
-
+data/worker-metrics/

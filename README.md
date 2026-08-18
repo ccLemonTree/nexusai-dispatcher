@@ -43,7 +43,22 @@ Worker 不消费或发布 Kafka 消息，也不注册或发送心跳。Kubernete
 | `DISPATCHER_WORKER_RETRIES` | `5` | 每轮调度最多尝试的不同 Worker 数量 |
 | `DISPATCHER_CIRCUIT_FAILURES` | `3` | 熔断前允许的基础设施失败次数 |
 | `DISPATCHER_CIRCUIT_COOLDOWN` | `30` | 熔断冷却时间，单位为秒 |
+| `WORKER_METRICS_DIR` | `/app/data/worker-metrics` | Worker 调用统计表的持久化目录 |
+| `WORKER_METRICS_RETENTION_DAYS` | `3` | 保留最近的日表数量 |
 | `WORKER_AUTH_TOKEN` | 必填 | Dispatcher 与 Worker 共享的 Bearer Token |
+
+## Worker 每分钟调用统计
+
+Dispatcher 在每次实际发起 Worker HTTP 请求前计数；429、超时或重试也会计入，因为它们同样消耗了 Worker 调用机会。计数仅在内存中递增，每分钟异步写入一次 CSV，正常停止时会额外刷盘，不会在请求路径写磁盘。
+
+文件格式为 `data/worker-metrics/<dispatcher>/worker_calls_YYYY-MM-DD.csv`：
+
+```text
+minute,worker,dispatcher,calls
+2026-08-18 14:59,http://10.0.0.6:8080,nexusai-dispatcher1,37
+```
+
+两个 Dispatcher 副本使用各自目录，避免并发写同一 CSV；查看全局调用量时按 `minute,worker` 汇总所有 Dispatcher 目录。每次刷盘都会删除全部 Dispatcher 目录下超过三天的日表。异常崩溃最多丢失当前未刷盘的一分钟计数。
 
 ## 本地 Docker 部署
 

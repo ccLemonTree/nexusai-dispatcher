@@ -1,0 +1,65 @@
+import csv
+import unittest
+from datetime import date, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from dispatcher import worker_http
+
+
+class WorkerCallMetricsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_flush_writes_one_daily_row_per_worker_and_minute(self):
+        metrics_class = getattr(worker_http, "WorkerCallMetrics", None)
+        self.assertIsNotNone(metrics_class)
+
+        with TemporaryDirectory() as directory:
+            metrics = metrics_class(directory, "dispatcher-a", retention_days=3)
+            now = datetime(2026, 8, 18, 14, 59, 30)
+            metrics.record("http://10.0.0.1:8080", now)
+            metrics.record("http://10.0.0.1:8080", now)
+            await metrics.flush(today=now.date())
+
+            path = (
+                Path(directory)
+                / "dispatcher-a"
+                / "worker_calls_2026-08-18.csv"
+            )
+            with path.open(encoding="utf-8", newline="") as file:
+                rows = list(csv.DictReader(file))
+
+        self.assertEqual(
+            [
+                {
+                    "minute": "2026-08-18 14:59",
+                    "worker": "http://10.0.0.1:8080",
+                    "dispatcher": "dispatcher-a",
+                    "calls": "2",
+                }
+            ],
+            rows,
+        )
+
+    async def test_flush_removes_tables_older_than_three_calendar_days(self):
+        metrics_class = getattr(worker_http, "WorkerCallMetrics", None)
+        self.assertIsNotNone(metrics_class)
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for day in ("2026-08-14", "2026-08-16"):
+                path = root / "other-dispatcher" / f"worker_calls_{day}.csv"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("minute,worker,dispatcher,calls\n", encoding="utf-8")
+
+            metrics = metrics_class(root, "dispatcher-a", retention_days=3)
+            await metrics.flush(today=date(2026, 8, 18))
+
+            self.assertFalse(
+                (root / "other-dispatcher" / "worker_calls_2026-08-14.csv").exists()
+            )
+            self.assertTrue(
+                (root / "other-dispatcher" / "worker_calls_2026-08-16.csv").exists()
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

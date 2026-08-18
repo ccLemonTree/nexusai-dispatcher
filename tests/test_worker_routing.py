@@ -1,5 +1,8 @@
+import csv
 import os
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from aiohttp import web
@@ -42,21 +45,81 @@ class WorkerRoutingTest(unittest.IsolatedAsyncioTestCase):
         second_url = str(second.make_url("")).rstrip("/")
         pool = await self.make_pool({first_url, second_url})
         held = await pool.reserve(exclude={first_url})
-        with patch.dict(
-            os.environ,
-            {"WORKER_AUTH_TOKEN": "test-token", "DISPATCHER_WORKER_RETRIES": "2"},
-        ):
-            client = WorkerClient(pool)
-            self.addAsyncCleanup(client.close)
-            try:
-                result = await client.process(b"{}", "topic:0:1")
-            except WorkerUnavailable as error:
-                self.fail(f"expected retry to another worker: {error}")
+        with TemporaryDirectory() as directory:
+            with patch.dict(
+                os.environ,
+                {
+                    "WORKER_AUTH_TOKEN": "test-token",
+                    "DISPATCHER_WORKER_RETRIES": "2",
+                    "WORKER_METRICS_DIR": directory,
+                },
+            ):
+                client = WorkerClient(pool)
+                self.addAsyncCleanup(client.close)
+                try:
+                    result = await client.process(b"{}", "topic:0:1")
+                except WorkerUnavailable as error:
+                    self.fail(f"expected retry to another worker: {error}")
+                await client.close()
         await pool.release(held)
 
         self.assertEqual({"id": 1}, result)
         self.assertEqual(1, calls["full"])
         self.assertEqual(1, calls["ready"])
+
+    async def test_each_http_attempt_is_recorded_for_its_worker(self):
+        calls = {"full": 0, "ready": 0}
+
+        async def full(_request):
+            calls["full"] += 1
+            raise web.HTTPTooManyRequests(text="full")
+
+        async def ready(_request):
+            calls["ready"] += 1
+            return web.json_response({"id": 1})
+
+        first = TestServer(web.Application())
+        first.app.router.add_post("/process", full)
+        second = TestServer(web.Application())
+        second.app.router.add_post("/process", ready)
+        await first.start_server()
+        await second.start_server()
+        self.addAsyncCleanup(first.close)
+        self.addAsyncCleanup(second.close)
+
+        first_url = str(first.make_url("")).rstrip("/")
+        second_url = str(second.make_url("")).rstrip("/")
+        pool = await self.make_pool({first_url, second_url})
+        held = await pool.reserve(exclude={first_url})
+
+        with TemporaryDirectory() as directory:
+            with patch.dict(
+                os.environ,
+                {
+                    "WORKER_AUTH_TOKEN": "test-token",
+                    "DISPATCHER_WORKER_RETRIES": "2",
+                    "WORKER_METRICS_DIR": directory,
+                    "DISPATCHER_ID": "dispatcher-test",
+                },
+            ):
+                client = WorkerClient(pool)
+                self.addAsyncCleanup(client.close)
+                result = await client.process(b"{}", "topic:0:1")
+                await client.close()
+
+            paths = list(Path(directory).rglob("worker_calls_*.csv"))
+            self.assertEqual(1, len(paths))
+            path = paths[0]
+            with path.open(encoding="utf-8", newline="") as file:
+                rows = list(csv.DictReader(file))
+
+        await pool.release(held)
+        self.assertEqual({"id": 1}, result)
+        self.assertEqual({"full": 1, "ready": 1}, calls)
+        self.assertEqual(
+            {first_url: "1", second_url: "1"},
+            {row["worker"]: row["calls"] for row in rows},
+        )
 
     async def test_open_circuit_does_not_hide_other_workers(self):
         async def failed(_request):
@@ -78,20 +141,23 @@ class WorkerRoutingTest(unittest.IsolatedAsyncioTestCase):
         second_url = str(second.make_url("")).rstrip("/")
         pool = await self.make_pool({first_url, second_url})
         held = await pool.reserve(exclude={first_url})
-        with patch.dict(
-            os.environ,
-            {
-                "WORKER_AUTH_TOKEN": "test-token",
-                "DISPATCHER_WORKER_RETRIES": "2",
-                "DISPATCHER_CIRCUIT_FAILURES": "1",
-            },
-        ):
-            client = WorkerClient(pool)
-            self.addAsyncCleanup(client.close)
-            try:
-                result = await client.process(b"{}", "topic:0:1")
-            except WorkerUnavailable as error:
-                self.fail(f"expected open circuit to be skipped: {error}")
+        with TemporaryDirectory() as directory:
+            with patch.dict(
+                os.environ,
+                {
+                    "WORKER_AUTH_TOKEN": "test-token",
+                    "DISPATCHER_WORKER_RETRIES": "2",
+                    "DISPATCHER_CIRCUIT_FAILURES": "1",
+                    "WORKER_METRICS_DIR": directory,
+                },
+            ):
+                client = WorkerClient(pool)
+                self.addAsyncCleanup(client.close)
+                try:
+                    result = await client.process(b"{}", "topic:0:1")
+                except WorkerUnavailable as error:
+                    self.fail(f"expected open circuit to be skipped: {error}")
+                await client.close()
         await pool.release(held)
 
         self.assertEqual({"id": 2}, result)

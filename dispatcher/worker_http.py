@@ -7,6 +7,7 @@ import time
 
 import aiohttp
 
+from dispatcher.worker_metrics import WorkerCallMetrics
 from dispatcher.worker_pool import WorkerPool
 
 logger = logging.getLogger(__name__)
@@ -75,17 +76,40 @@ class WorkerClient:
             raise ValueError("WORKER_AUTH_TOKEN must not be empty")
         self._circuits: dict[str, CircuitBreaker] = {}
         self._session: aiohttp.ClientSession | None = None
+        self.metrics = WorkerCallMetrics()
+        self._metrics_task: asyncio.Task | None = None
 
     async def start(self) -> None:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=self.timeout)
             )
+        if self._metrics_task is None:
+            self._metrics_task = asyncio.create_task(self._flush_metrics_loop())
 
     async def close(self) -> None:
+        if self._metrics_task is not None:
+            self._metrics_task.cancel()
+            try:
+                await self._metrics_task
+            except asyncio.CancelledError:
+                pass
+            self._metrics_task = None
+        try:
+            await self.metrics.flush()
+        except OSError:
+            logger.exception("Worker call metrics flush failed")
         if self._session is not None:
             await self._session.close()
             self._session = None
+
+    async def _flush_metrics_loop(self) -> None:
+        while True:
+            await asyncio.sleep(60 - time.time() % 60)
+            try:
+                await self.metrics.flush()
+            except OSError:
+                logger.exception("Worker call metrics flush failed")
 
     def _circuit(self, url: str) -> CircuitBreaker:
         return self._circuits.setdefault(
@@ -115,6 +139,7 @@ class WorkerClient:
 
             tried.add(url)
             attempts += 1
+            self.metrics.record(url)
             try:
                 assert self._session is not None
                 async with self._session.post(
