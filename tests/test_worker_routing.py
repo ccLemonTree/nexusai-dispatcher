@@ -26,11 +26,15 @@ class WorkerRoutingTest(unittest.IsolatedAsyncioTestCase):
 
         async def full(_request):
             calls["full"] += 1
-            raise web.HTTPTooManyRequests(text="full")
+            raise web.HTTPTooManyRequests(
+                text="full", headers={"X-Worker-ID": "nexusai-worker-full"}
+            )
 
         async def ready(_request):
             calls["ready"] += 1
-            return web.json_response({"id": 1})
+            return web.json_response(
+                {"id": 1}, headers={"X-Worker-ID": "nexusai-worker-ready"}
+            )
 
         first = TestServer(web.Application())
         first.app.router.add_post("/process", full)
@@ -72,11 +76,15 @@ class WorkerRoutingTest(unittest.IsolatedAsyncioTestCase):
 
         async def full(_request):
             calls["full"] += 1
-            raise web.HTTPTooManyRequests(text="full")
+            raise web.HTTPTooManyRequests(
+                text="full", headers={"X-Worker-ID": "nexusai-worker-full"}
+            )
 
         async def ready(_request):
             calls["ready"] += 1
-            return web.json_response({"id": 1})
+            return web.json_response(
+                {"id": 1}, headers={"X-Worker-ID": "nexusai-worker-ready"}
+            )
 
         first = TestServer(web.Application())
         first.app.router.add_post("/process", full)
@@ -117,8 +125,14 @@ class WorkerRoutingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({"id": 1}, result)
         self.assertEqual({"full": 1, "ready": 1}, calls)
         self.assertEqual(
-            {first_url: "1", second_url: "1"},
-            {row["worker"]: row["calls"] for row in rows},
+            {
+                "nexusai-worker-full": {"worker_ip": first_url, "calls": "1"},
+                "nexusai-worker-ready": {"worker_ip": second_url, "calls": "1"},
+            },
+            {
+                row["worker_id"]: {"worker_ip": row["worker_ip"], "calls": row["calls"]}
+                for row in rows
+            },
         )
 
     async def test_open_circuit_does_not_hide_other_workers(self):

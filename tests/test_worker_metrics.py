@@ -15,7 +15,9 @@ class WorkerCallMetricsTest(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             metrics = metrics_class(directory, "dispatcher-a", retention_days=3)
             now = datetime(2026, 8, 18, 7, 16, 30, tzinfo=timezone.utc)
-            metrics.record("http://10.0.0.1:8080", now)
+            metrics.record(
+                "nexusai-worker1", "http://10.0.0.1:8080", now=now
+            )
             await metrics.flush(today=date(2026, 8, 18))
 
             path = (
@@ -35,8 +37,12 @@ class WorkerCallMetricsTest(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             metrics = metrics_class(directory, "dispatcher-a", retention_days=3)
             now = datetime(2026, 8, 18, 14, 59, 30)
-            metrics.record("http://10.0.0.1:8080", now)
-            metrics.record("http://10.0.0.1:8080", now)
+            metrics.record(
+                "nexusai-worker1", "http://10.0.0.1:8080", now=now
+            )
+            metrics.record(
+                "nexusai-worker1", "http://10.0.0.1:8080", now=now
+            )
             await metrics.flush(today=now.date())
 
             path = (
@@ -51,10 +57,58 @@ class WorkerCallMetricsTest(unittest.IsolatedAsyncioTestCase):
             [
                 {
                     "minute": "2026-08-18 14:59",
-                    "worker": "http://10.0.0.1:8080",
+                    "worker_id": "nexusai-worker1",
+                    "worker_ip": "http://10.0.0.1:8080",
                     "dispatcher": "dispatcher-a",
                     "calls": "2",
                 }
+            ],
+            rows,
+        )
+
+    async def test_flush_migrates_existing_legacy_table(self):
+        metrics_class = getattr(worker_http, "WorkerCallMetrics", None)
+        self.assertIsNotNone(metrics_class)
+
+        with TemporaryDirectory() as directory:
+            path = (
+                Path(directory)
+                / "dispatcher-a"
+                / "worker_calls_2026-08-18.csv"
+            )
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                "minute,worker,dispatcher,calls\n"
+                "2026-08-18 14:58,http://10.0.0.1:8080,dispatcher-a,1\n",
+                encoding="utf-8",
+            )
+            metrics = metrics_class(directory, "dispatcher-a", retention_days=3)
+            metrics.record(
+                "nexusai-worker1",
+                "http://10.0.0.1:8080",
+                now=datetime(2026, 8, 18, 14, 59),
+            )
+            await metrics.flush(today=date(2026, 8, 18))
+
+            with path.open(encoding="utf-8", newline="") as file:
+                rows = list(csv.DictReader(file))
+
+        self.assertEqual(
+            [
+                {
+                    "minute": "2026-08-18 14:58",
+                    "worker_id": "http://10.0.0.1:8080",
+                    "worker_ip": "http://10.0.0.1:8080",
+                    "dispatcher": "dispatcher-a",
+                    "calls": "1",
+                },
+                {
+                    "minute": "2026-08-18 14:59",
+                    "worker_id": "nexusai-worker1",
+                    "worker_ip": "http://10.0.0.1:8080",
+                    "dispatcher": "dispatcher-a",
+                    "calls": "1",
+                },
             ],
             rows,
         )
