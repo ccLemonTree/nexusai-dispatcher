@@ -1,5 +1,12 @@
 # 部署说明
 
+本项目对应两个正式生产环境：
+
+- K8s 集群：使用 Headless Service 发现 Ready Worker Pod。
+- 独立内网 IP 的多台 Docker Compose 服务器：使用 `WORKER_ENDPOINTS` 提供每个 Worker 的 `http://IP:端口` 地址；普通 Compose 本地 DNS 不能跨主机。
+
+Docker Compose 环境的完整说明见 `docs/DOCKER_COMPOSE_DEPLOYMENT.md`。
+
 ## 前置条件
 
 - Kafka 输入主题保持 40 个分区。

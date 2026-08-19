@@ -1,9 +1,41 @@
+import os
 import unittest
+from unittest.mock import patch
 
 from dispatcher.worker_pool import WorkerPool
 
 
 class WorkerPoolTest(unittest.IsolatedAsyncioTestCase):
+    def test_static_worker_endpoint_requires_explicit_port(self):
+        with patch.dict(os.environ, {"WORKER_ENDPOINTS": "http://worker-1"}):
+            with self.assertRaisesRegex(ValueError, "invalid WORKER_ENDPOINTS"):
+                WorkerPool()
+
+    async def test_static_worker_endpoints_skip_dns_discovery(self):
+        async def resolve(_host: str, _port: int) -> set[str]:
+            raise AssertionError("static endpoints must not use DNS")
+
+        with patch.dict(
+            os.environ,
+            {
+                "WORKER_ENDPOINTS": (
+                    "http://10.0.0.11:8081, http://10.0.0.11:8082,"
+                    "http://10.0.0.12:8081"
+                )
+            },
+        ):
+            pool = WorkerPool(resolver=resolve)
+            await pool.refresh_once()
+
+        self.assertEqual(
+            {
+                "http://10.0.0.11:8081",
+                "http://10.0.0.11:8082",
+                "http://10.0.0.12:8081",
+            },
+            set(await pool.snapshot()),
+        )
+
     async def test_refresh_adds_new_workers_and_retires_removed_busy_worker(self):
         discovered = {"http://worker-1:8080", "http://worker-2:8080"}
 

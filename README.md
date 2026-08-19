@@ -38,6 +38,7 @@ Worker 不消费或发布 Kafka 消息，也不注册或发送心跳。Kubernete
 | `DISPATCHER_LOW_WATERMARK` | `360` | Kafka 恢复消费的低水位 |
 | `WORKER_SERVICE_HOST` | K8s Worker Service FQDN | Headless Service DNS 名称 |
 | `WORKER_SERVICE_PORT` | `8080` | Worker HTTP 端口 |
+| `WORKER_ENDPOINTS` | 空 | 独立多主机 Compose 使用逗号分隔的 `http://IP:端口` 列表；非空时优先于 DNS |
 | `WORKER_DISCOVERY_INTERVAL` | `3` | DNS 刷新间隔，单位为秒 |
 | `DISPATCHER_WORKER_TIMEOUT` | `120` | 完整推理请求的 HTTP 超时时间 |
 | `DISPATCHER_WORKER_RETRIES` | `5` | 每轮调度最多尝试的不同 Worker 数量 |

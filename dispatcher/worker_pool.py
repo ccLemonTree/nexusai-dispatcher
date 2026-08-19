@@ -6,6 +6,7 @@ import os
 import socket
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +21,7 @@ Resolver = Callable[[str, int], Awaitable[set[str]]]
 
 
 class WorkerPool:
-    """Discover Ready Worker Pods and reserve the least-loaded endpoint."""
+    """Discover worker endpoints and reserve the least-loaded endpoint."""
 
     def __init__(self, resolver: Resolver | None = None) -> None:
         self.host = os.getenv(
@@ -28,6 +29,9 @@ class WorkerPool:
             "nexusai-worker.default.svc.cluster.local",
         )
         self.port = int(os.getenv("WORKER_SERVICE_PORT", "8080"))
+        self.static_endpoints = self._parse_endpoints(
+            os.getenv("WORKER_ENDPOINTS", "")
+        )
         self.refresh_interval = max(
             0.1, float(os.getenv("WORKER_DISCOVERY_INTERVAL", "3"))
         )
@@ -35,6 +39,42 @@ class WorkerPool:
         self._workers: dict[str, WorkerEndpoint] = {}
         self._lock = asyncio.Lock()
         self._refresh_task: asyncio.Task | None = None
+
+    @staticmethod
+    def _parse_endpoints(value: str) -> set[str]:
+        endpoints = set()
+        for item in value.split(","):
+            endpoint = item.strip().rstrip("/")
+            if not endpoint:
+                continue
+            if "://" not in endpoint:
+                endpoint = f"http://{endpoint}"
+            parsed = urlsplit(endpoint)
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+                or parsed.username
+                or parsed.password
+            ):
+                raise ValueError(f"invalid WORKER_ENDPOINTS entry: {item!r}")
+            try:
+                port = parsed.port
+            except ValueError as error:
+                raise ValueError(
+                    f"invalid WORKER_ENDPOINTS entry: {item!r}"
+                ) from error
+            if (
+                port is None
+                or parsed.path not in {"", "/"}
+                or parsed.query
+                or parsed.fragment
+            ):
+                raise ValueError(
+                    f"invalid WORKER_ENDPOINTS entry: {item!r}; "
+                    "use a worker base URL with an explicit port"
+                )
+            endpoints.add(endpoint)
+        return endpoints
 
     async def _resolve_dns(self, host: str, port: int) -> set[str]:
         loop = asyncio.get_running_loop()
@@ -48,11 +88,16 @@ class WorkerPool:
         return urls
 
     async def refresh_once(self) -> None:
-        try:
-            discovered = await self._resolver(self.host, self.port)
-        except (OSError, asyncio.TimeoutError) as error:
-            logger.warning("Worker DNS discovery failed host=%s: %s", self.host, error)
-            return
+        if self.static_endpoints:
+            discovered = self.static_endpoints
+        else:
+            try:
+                discovered = await self._resolver(self.host, self.port)
+            except (OSError, asyncio.TimeoutError) as error:
+                logger.warning(
+                    "Worker DNS discovery failed host=%s: %s", self.host, error
+                )
+                return
 
         async with self._lock:
             for url in discovered:
