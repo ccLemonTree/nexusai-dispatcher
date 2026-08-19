@@ -129,6 +129,7 @@ DISPATCHER_RETRY_BACKOFF=2
 
 # 每分钟 Worker 调用统计
 WORKER_METRICS_DIR=/app/data/worker-metrics
+WORKER_METRICS_ENABLED=true
 WORKER_METRICS_RETENTION_DAYS=3
 ```
 
@@ -166,6 +167,7 @@ docker compose logs -f dispatcher1 dispatcher2
 | `DISPATCHER_CIRCUIT_FAILURES` | 否 | `3` | 网络异常或普通 5xx 连续失败多少次后熔断 |
 | `DISPATCHER_CIRCUIT_COOLDOWN` | 否 | `30` | 熔断冷却时间，单位秒 |
 | `WORKER_METRICS_RETENTION_DAYS` | 否 | `3` | 每日 CSV 统计保留天数 |
+| `WORKER_METRICS_ENABLED` | 否 | `true` | 是否写入 Worker 调用 CSV；`false` 时不创建或更新 CSV |
 
 ### Worker
 

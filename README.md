@@ -45,6 +45,7 @@ Worker 不消费或发布 Kafka 消息，也不注册或发送心跳。Kubernete
 | `DISPATCHER_CIRCUIT_FAILURES` | `3` | 熔断前允许的基础设施失败次数 |
 | `DISPATCHER_CIRCUIT_COOLDOWN` | `30` | 熔断冷却时间，单位为秒 |
 | `WORKER_METRICS_DIR` | `/app/data/worker-metrics` | Worker 调用统计表的持久化目录 |
+| `WORKER_METRICS_ENABLED` | `true` | 是否写入 Worker 调用 CSV；设为 `false` 关闭 |
 | `WORKER_METRICS_RETENTION_DAYS` | `3` | 保留最近的日表数量 |
 | `WORKER_AUTH_TOKEN` | 必填 | Dispatcher 与 Worker 共享的 Bearer Token |
 

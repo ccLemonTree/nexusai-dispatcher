@@ -74,6 +74,9 @@ class WorkerClient:
         self.token = os.environ["WORKER_AUTH_TOKEN"]
         if not self.token:
             raise ValueError("WORKER_AUTH_TOKEN must not be empty")
+        self.metrics_enabled = os.getenv(
+            "WORKER_METRICS_ENABLED", "true"
+        ).lower() not in {"0", "false", "no", "off"}
         self._circuits: dict[str, CircuitBreaker] = {}
         self._session: aiohttp.ClientSession | None = None
         self.metrics = WorkerCallMetrics()
@@ -84,7 +87,7 @@ class WorkerClient:
             self._session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=self.timeout)
             )
-        if self._metrics_task is None:
+        if self.metrics_enabled and self._metrics_task is None:
             self._metrics_task = asyncio.create_task(self._flush_metrics_loop())
 
     async def close(self) -> None:
@@ -95,10 +98,11 @@ class WorkerClient:
             except asyncio.CancelledError:
                 pass
             self._metrics_task = None
-        try:
-            await self.metrics.flush()
-        except OSError:
-            logger.exception("Worker call metrics flush failed")
+        if self.metrics_enabled:
+            try:
+                await self.metrics.flush()
+            except OSError:
+                logger.exception("Worker call metrics flush failed")
         if self._session is not None:
             await self._session.close()
             self._session = None
@@ -148,7 +152,8 @@ class WorkerClient:
                         worker_id = (
                             response.headers.get("X-Worker-ID", "").strip() or url
                         )
-                        self.metrics.record(worker_id, url)
+                        if self.metrics_enabled:
+                            self.metrics.record(worker_id, url)
                         result = await response.json(content_type=None)
                         if not isinstance(result, dict):
                             raise WorkerUnavailable(

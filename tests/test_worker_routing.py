@@ -134,6 +134,34 @@ class WorkerRoutingTest(unittest.IsolatedAsyncioTestCase):
             },
         )
 
+    async def test_metrics_can_be_disabled(self):
+        async def ready(_request):
+            return web.json_response(
+                {"id": 1}, headers={"X-Worker-ID": "nexusai-worker-ready"}
+            )
+
+        server = TestServer(web.Application())
+        server.app.router.add_post("/process", ready)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+
+        pool = await self.make_pool({str(server.make_url("")).rstrip("/")})
+        with TemporaryDirectory() as directory:
+            with patch.dict(
+                os.environ,
+                {
+                    "WORKER_AUTH_TOKEN": "test-token",
+                    "WORKER_METRICS_DIR": directory,
+                    "WORKER_METRICS_ENABLED": "false",
+                },
+            ):
+                client = WorkerClient(pool)
+                self.addAsyncCleanup(client.close)
+                self.assertEqual({"id": 1}, await client.process(b"{}", "topic:0:1"))
+                await client.close()
+
+            self.assertEqual([], list(Path(directory).rglob("worker_calls_*.csv")))
+
     async def test_open_circuit_does_not_hide_other_workers(self):
         async def failed(_request):
             raise web.HTTPServiceUnavailable(text="broken")
