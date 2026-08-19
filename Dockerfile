@@ -6,7 +6,9 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt \
+RUN pip install --no-cache-dir \
+        --index-url https://mirrors.aliyun.com/pypi/simple/ \
+        -r requirements.txt \
  && find /usr/local/lib/python3.12/site-packages/aiokafka -name "*.so" -delete
 
 COPY dispatcher ./dispatcher
