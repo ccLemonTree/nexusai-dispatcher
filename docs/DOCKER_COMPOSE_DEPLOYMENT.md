@@ -116,8 +116,8 @@ WORKER_DISCOVERY_INTERVAL=3
 WORKER_AUTH_TOKEN=replace-with-the-same-long-random-secret
 
 # Kafka 背压。当前 2 个 Dispatcher 的单实例值。
-DISPATCHER_MAX_IN_FLIGHT=448
-DISPATCHER_LOW_WATERMARK=360
+DISPATCHER_MAX_IN_FLIGHT=224
+DISPATCHER_LOW_WATERMARK=180
 
 # 调度与熔断
 DISPATCHER_WORKER_TIMEOUT=120
@@ -159,8 +159,8 @@ docker compose logs -f dispatcher1 dispatcher2
 | `WORKER_ENDPOINTS` | 否 | `http://worker-host-01.internal:8081,http://worker-host-01.internal:8082` | 独立 Compose 的 Worker 地址列表；非空时优先于 DNS，地址必须是带端口的根 URL |
 | `WORKER_AUTH_TOKEN` | 是 | Secret | Worker Bearer Token；必须与 Worker 一致 |
 | `WORKER_DISCOVERY_INTERVAL` | 否 | `3` | DNS 刷新周期，单位秒 |
-| `DISPATCHER_MAX_IN_FLIGHT` | 否 | `448` | 单 Dispatcher 高水位；达到后暂停 Kafka 分区 |
-| `DISPATCHER_LOW_WATERMARK` | 否 | `360` | 在途任务降到该值后恢复消费 |
+| `DISPATCHER_MAX_IN_FLIGHT` | 否 | `224` | 单 Dispatcher 高水位；达到后暂停 Kafka 分区 |
+| `DISPATCHER_LOW_WATERMARK` | 否 | `180` | 在途任务降到该值后恢复消费 |
 | `DISPATCHER_WORKER_TIMEOUT` | 否 | `120` | 一次完整推理请求超时，单位秒 |
 | `DISPATCHER_WORKER_RETRIES` | 否 | `5` | 一轮请求尝试不同 Worker 的最大次数 |
 | `DISPATCHER_CIRCUIT_FAILURES` | 否 | `3` | 网络异常或普通 5xx 连续失败多少次后熔断 |

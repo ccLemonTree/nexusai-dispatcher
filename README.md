@@ -23,7 +23,7 @@ Worker 不消费或发布 Kafka 消息，也不注册或发送心跳。Kubernete
 - 超时、断连和普通 5xx 会计入对应 Pod 的熔断器。
 - Kafka 结果发布失败时只重试发布，不会重新执行已经完成的推理。
 - 同一分区内的消息可以并发推理；offset 只会推进到按拉取顺序连续完成的最长前缀。
-- 在途任务达到 448 时暂停 Kafka 分区，下降到 360 时恢复消费。
+- 在途任务达到 224 时暂停 Kafka 分区，下降到 180 时恢复消费。
 - DNS 端点在仍有请求执行时被移除，会先标记为摘流状态；本地在途请求归零后才删除。
 
 ## 配置
@@ -34,8 +34,8 @@ Worker 不消费或发布 Kafka 消息，也不注册或发送心跳。Kubernete
 | `KAFKA_INPUT_TOPIC` | `model_analyse` | 输入主题 |
 | `KAFKA_RESULT_TOPIC` | `model_analyse_result` | 结果主题 |
 | `KAFKA_CONSUMER_GROUP` | `nexusai-dispatcher` | Active-Active 消费组 |
-| `DISPATCHER_MAX_IN_FLIGHT` | `448` | 单个 Dispatcher 的高水位 |
-| `DISPATCHER_LOW_WATERMARK` | `360` | Kafka 恢复消费的低水位 |
+| `DISPATCHER_MAX_IN_FLIGHT` | `224` | 单个 Dispatcher 的高水位 |
+| `DISPATCHER_LOW_WATERMARK` | `180` | Kafka 恢复消费的低水位 |
 | `WORKER_SERVICE_HOST` | K8s Worker Service FQDN | Headless Service DNS 名称 |
 | `WORKER_SERVICE_PORT` | `8080` | Worker HTTP 端口 |
 | `WORKER_ENDPOINTS` | 空 | 独立多主机 Compose 使用逗号分隔的 `http://IP:端口` 列表；非空时优先于 DNS |

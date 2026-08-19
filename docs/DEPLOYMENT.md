@@ -51,8 +51,8 @@ kubectl get endpointslice -l kubernetes.io/service-name=nexusai-worker
 输入流量：                   4000 条/分钟
 Worker 数量：                28
 单个 Worker 并发数：         16
-单个 Dispatcher 高水位：    448
-单个 Dispatcher 低水位：    360
+单个 Dispatcher 高水位：    224
+单个 Dispatcher 低水位：    180
 ```
 
 当前部署方案不包含 HPA。
