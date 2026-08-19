@@ -139,16 +139,16 @@ class WorkerClient:
 
             tried.add(url)
             attempts += 1
-            metric_recorded = False
             try:
                 assert self._session is not None
                 async with self._session.post(
                     f"{url}/process", data=raw, headers=headers
                 ) as response:
-                    worker_id = response.headers.get("X-Worker-ID", "").strip() or url
-                    self.metrics.record(worker_id, url)
-                    metric_recorded = True
                     if response.status == 200:
+                        worker_id = (
+                            response.headers.get("X-Worker-ID", "").strip() or url
+                        )
+                        self.metrics.record(worker_id, url)
                         result = await response.json(content_type=None)
                         if not isinstance(result, dict):
                             raise WorkerUnavailable(
@@ -184,8 +184,6 @@ class WorkerClient:
                 ValueError,
                 WorkerUnavailable,
             ) as error:
-                if not metric_recorded:
-                    self.metrics.record(url, url)
                 last_error = error
                 circuit.failed()
                 logger.warning(

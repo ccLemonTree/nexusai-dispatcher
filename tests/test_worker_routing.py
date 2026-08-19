@@ -71,7 +71,7 @@ class WorkerRoutingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, calls["full"])
         self.assertEqual(1, calls["ready"])
 
-    async def test_each_http_attempt_is_recorded_for_its_worker(self):
+    async def test_only_successful_inference_is_recorded_for_its_worker(self):
         calls = {"full": 0, "ready": 0}
 
         async def full(_request):
@@ -126,7 +126,6 @@ class WorkerRoutingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({"full": 1, "ready": 1}, calls)
         self.assertEqual(
             {
-                "nexusai-worker-full": {"worker_ip": first_url, "calls": "1"},
                 "nexusai-worker-ready": {"worker_ip": second_url, "calls": "1"},
             },
             {
