@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM registry.cn-hangzhou.aliyuncs.com/lemontree_images/python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
@@ -13,4 +13,3 @@ COPY dispatcher ./dispatcher
 COPY dispatcher_main.py .
 
 CMD ["python", "dispatcher_main.py"]
-
