@@ -209,6 +209,18 @@ WORKER_ENDPOINTS=http://worker-host-01.internal:8081,http://worker-host-01.inter
 
 一台服务器有 4 个 Worker 时，普通 Docker `ports` 可映射为 `8081`、`8082`、`8083`、`8084`；7 台服务器共 28 个 Worker 就写入 28 个 URL。两个 Dispatcher 必须使用完全相同的列表。
 
+仓库提供了可直接复用的多机覆盖文件：
+
+```bash
+# 每一台 Worker 服务器的 NexusAi 目录
+docker compose -f docker-compose.yml -f docker-compose.multihost.yml up -d --build
+
+# Dispatcher 所在服务器的 NexusAi-Dispatcher 目录
+docker compose -f docker-compose.yml -f docker-compose.multihost.yml up -d --build
+```
+
+Worker 覆盖文件将本机 4 个 Worker 分别暴露为 `8081` 到 `8084`；Dispatcher 覆盖文件只创建本机 Docker 网络，真正的跨主机访问完全由 `WORKER_ENDPOINTS` 处理。将 `.env.example` 的 28 个地址模板替换为实际内网 IP 或 DNS，并在两个 Dispatcher 使用相同的 `.env`。防火墙只允许 Dispatcher 服务器访问每台 Worker 的 `8081-8084` 端口。
+
 `WORKER_ENDPOINTS` 是启动时读取的固定列表：增删 Worker 后需要修改 Dispatcher 环境变量并重启 Dispatcher；Worker 自己不向 Dispatcher 注册。仅配置 7 个服务器 IP、但不提供 Worker 级别的端口或 IP，无法准确调度到 28 个 Worker。
 
 ## 6. 两种正式环境的扩缩容与重启

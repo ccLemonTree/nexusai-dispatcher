@@ -1,0 +1,8 @@
+version: "3.8"
+
+# 叠加到 docker-compose.yml：静态 WORKER_ENDPOINTS 访问跨主机 Worker 时，
+# Dispatcher 不需要加入 Worker 所在主机的 Docker 网络。
+networks:
+  default:
+    name: nexusai-dispatcher-runtime
+    external: false
