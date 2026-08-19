@@ -39,6 +39,7 @@ class WorkerPool:
         self._workers: dict[str, WorkerEndpoint] = {}
         self._lock = asyncio.Lock()
         self._refresh_task: asyncio.Task | None = None
+        self._tie_cursor = 0
 
     @staticmethod
     def _parse_endpoints(value: str) -> set[str]:
@@ -119,7 +120,10 @@ class WorkerPool:
             ]
             if not candidates:
                 return None
-            _, selected = min(candidates)
+            lowest = min(in_flight for in_flight, _url in candidates)
+            tied = [url for in_flight, url in candidates if in_flight == lowest]
+            selected = tied[self._tie_cursor % len(tied)]
+            self._tie_cursor += 1
             self._workers[selected].in_flight += 1
             return selected
 

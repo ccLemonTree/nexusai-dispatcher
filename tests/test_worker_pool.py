@@ -68,6 +68,24 @@ class WorkerPoolTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, state[first]["in_flight"])
         self.assertEqual(1, state[second]["in_flight"])
 
+    async def test_equal_load_workers_round_robin(self):
+        async def resolve(_host: str, _port: int) -> set[str]:
+            return {
+                "http://worker-1:8080",
+                "http://worker-2:8080",
+                "http://worker-3:8080",
+            }
+
+        pool = WorkerPool(resolver=resolve)
+        await pool.refresh_once()
+        selected = []
+        for _ in range(3):
+            url = await pool.reserve()
+            selected.append(url)
+            await pool.release(url)
+
+        self.assertEqual(3, len(set(selected)))
+
     async def test_dns_failure_preserves_last_known_workers(self):
         should_fail = False
 
