@@ -213,13 +213,13 @@ WORKER_ENDPOINTS=http://worker-host-01.internal:8081,http://worker-host-01.inter
 
 ```bash
 # 每一台 Worker 服务器的 NexusAi 目录
-docker compose -f docker-compose.yml -f docker-compose.multihost.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.multihost.yml up -d --no-build
 
 # Dispatcher 所在服务器的 NexusAi-Dispatcher 目录
-docker compose -f docker-compose.yml -f docker-compose.multihost.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.multihost.yml up -d --no-build
 ```
 
-Worker 覆盖文件将本机 4 个 Worker 分别暴露为 `8081` 到 `8084`；Dispatcher 覆盖文件只创建本机 Docker 网络，真正的跨主机访问完全由 `WORKER_ENDPOINTS` 处理。将 `.env.example` 的 28 个地址模板替换为实际内网 IP 或 DNS，并在两个 Dispatcher 使用相同的 `.env`。防火墙只允许 Dispatcher 服务器访问每台 Worker 的 `8081-8084` 端口。
+Worker 覆盖文件将本机 4 个 Worker 分别暴露为 `8081` 到 `8084`；Dispatcher 覆盖文件只创建本机 Docker 网络，真正的跨主机访问完全由 `WORKER_ENDPOINTS` 处理。将 `.env.example` 的 28 个地址模板替换为实际内网 IP 或 DNS，并在两个 Dispatcher 使用相同的 `.env`。`--no-build` 强制使用本机已有镜像；仅首次安装或镜像升级时才单独执行 `docker compose build`。防火墙只允许 Dispatcher 服务器访问每台 Worker 的 `8081-8084` 端口。
 
 `WORKER_ENDPOINTS` 是启动时读取的固定列表：增删 Worker 后需要修改 Dispatcher 环境变量并重启 Dispatcher；Worker 自己不向 Dispatcher 注册。仅配置 7 个服务器 IP、但不提供 Worker 级别的端口或 IP，无法准确调度到 28 个 Worker。
 
