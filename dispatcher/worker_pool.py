@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import socket
 from collections.abc import Awaitable, Callable
@@ -15,6 +16,8 @@ logger = logging.getLogger(__name__)
 class WorkerEndpoint:
     in_flight: int = 0
     retiring: bool = False
+    weight: float = 1.0
+    max_concurrent: int | None = None
 
 
 Resolver = Callable[[str, int], Awaitable[set[str]]]
@@ -114,14 +117,23 @@ class WorkerPool:
         excluded = exclude or set()
         async with self._lock:
             candidates = [
-                (endpoint.in_flight, url)
+                (endpoint.in_flight / endpoint.weight, url)
                 for url, endpoint in self._workers.items()
-                if not endpoint.retiring and url not in excluded
+                if not endpoint.retiring
+                and url not in excluded
+                and (
+                    endpoint.max_concurrent is None
+                    or endpoint.in_flight < endpoint.max_concurrent
+                )
             ]
             if not candidates:
                 return None
-            lowest = min(in_flight for in_flight, _url in candidates)
-            tied = [url for in_flight, url in candidates if in_flight == lowest]
+            lowest = min(score for score, _url in candidates)
+            tied = [
+                url
+                for score, url in candidates
+                if math.isclose(score, lowest, rel_tol=1e-12, abs_tol=1e-12)
+            ]
             selected = tied[self._tie_cursor % len(tied)]
             self._tie_cursor += 1
             self._workers[selected].in_flight += 1
@@ -138,12 +150,51 @@ class WorkerPool:
             if endpoint.retiring and endpoint.in_flight == 0:
                 self._workers.pop(url)
 
-    async def snapshot(self) -> dict[str, dict[str, int | bool]]:
+    async def update_capacity(
+        self,
+        url: str,
+        weight_header: str | None,
+        max_concurrent_header: str | None,
+    ) -> None:
+        async with self._lock:
+            endpoint = self._workers.get(url)
+            if endpoint is None:
+                return
+            if weight_header is not None:
+                try:
+                    weight = float(weight_header)
+                    if not math.isfinite(weight) or weight <= 0:
+                        raise ValueError
+                    endpoint.weight = weight
+                except ValueError:
+                    logger.warning(
+                        "Ignoring invalid worker weight url=%s value=%r",
+                        url,
+                        weight_header,
+                    )
+            if max_concurrent_header is not None:
+                try:
+                    max_concurrent = int(max_concurrent_header)
+                    if max_concurrent <= 0:
+                        raise ValueError
+                    endpoint.max_concurrent = max_concurrent
+                except ValueError:
+                    logger.warning(
+                        "Ignoring invalid worker max concurrent url=%s value=%r",
+                        url,
+                        max_concurrent_header,
+                    )
+
+    async def snapshot(
+        self,
+    ) -> dict[str, dict[str, int | float | bool | None]]:
         async with self._lock:
             return {
                 url: {
                     "in_flight": endpoint.in_flight,
                     "retiring": endpoint.retiring,
+                    "weight": endpoint.weight,
+                    "max_concurrent": endpoint.max_concurrent,
                 }
                 for url, endpoint in self._workers.items()
             }

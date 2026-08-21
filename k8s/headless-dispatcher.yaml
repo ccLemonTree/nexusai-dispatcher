@@ -87,6 +87,8 @@ spec:
           value: "8080"
         - name: WORKER_MAX_CONCURRENT
           value: "16"
+        - name: WORKER_CAPACITY_WEIGHT
+          value: "1.0"
         - name: WORKER_DRAIN_DELAY
           value: "5"
         - name: WORKER_SHUTDOWN_TIMEOUT

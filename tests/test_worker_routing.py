@@ -27,13 +27,23 @@ class WorkerRoutingTest(unittest.IsolatedAsyncioTestCase):
         async def full(_request):
             calls["full"] += 1
             raise web.HTTPTooManyRequests(
-                text="full", headers={"X-Worker-ID": "nexusai-worker-full"}
+                text="full",
+                headers={
+                    "X-Worker-ID": "nexusai-worker-full",
+                    "X-Worker-Weight": "1.5",
+                    "X-Worker-Max-Concurrent": "8",
+                },
             )
 
         async def ready(_request):
             calls["ready"] += 1
             return web.json_response(
-                {"id": 1}, headers={"X-Worker-ID": "nexusai-worker-ready"}
+                {"id": 1},
+                headers={
+                    "X-Worker-ID": "nexusai-worker-ready",
+                    "X-Worker-Weight": "2.5",
+                    "X-Worker-Max-Concurrent": "16",
+                },
             )
 
         first = TestServer(web.Application())
@@ -70,6 +80,11 @@ class WorkerRoutingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({"id": 1}, result)
         self.assertEqual(1, calls["full"])
         self.assertEqual(1, calls["ready"])
+        state = await pool.snapshot()
+        self.assertEqual(1.5, state[first_url]["weight"])
+        self.assertEqual(8, state[first_url]["max_concurrent"])
+        self.assertEqual(2.5, state[second_url]["weight"])
+        self.assertEqual(16, state[second_url]["max_concurrent"])
 
     async def test_only_successful_inference_is_recorded_for_its_worker(self):
         calls = {"full": 0, "ready": 0}

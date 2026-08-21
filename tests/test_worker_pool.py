@@ -86,6 +86,62 @@ class WorkerPoolTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(3, len(set(selected)))
 
+    async def test_reserve_uses_capacity_weight_and_max_concurrent(self):
+        low = "http://worker-low:8080"
+        high = "http://worker-high:8080"
+
+        async def resolve(_host: str, _port: int) -> set[str]:
+            return {low, high}
+
+        pool = WorkerPool(resolver=resolve)
+        await pool.refresh_once()
+        await pool.update_capacity(low, "1", "1")
+        await pool.update_capacity(high, "2", "4")
+
+        self.assertEqual(low, await pool.reserve(exclude={high}))
+        self.assertEqual(high, await pool.reserve())
+        self.assertEqual(high, await pool.reserve())
+
+        state = await pool.snapshot()
+        self.assertEqual(1, state[low]["in_flight"])
+        self.assertEqual(2, state[high]["in_flight"])
+
+    async def test_reserve_distributes_in_flight_by_weight(self):
+        low = "http://worker-low:8080"
+        high = "http://worker-high:8080"
+
+        async def resolve(_host: str, _port: int) -> set[str]:
+            return {low, high}
+
+        pool = WorkerPool(resolver=resolve)
+        await pool.refresh_once()
+        await pool.update_capacity(low, "1", None)
+        await pool.update_capacity(high, "2", None)
+
+        for _ in range(3):
+            await pool.reserve()
+
+        state = await pool.snapshot()
+        self.assertEqual(1, state[low]["in_flight"])
+        self.assertEqual(2, state[high]["in_flight"])
+
+    async def test_invalid_capacity_headers_preserve_last_valid_values(self):
+        url = "http://worker-1:8080"
+
+        async def resolve(_host: str, _port: int) -> set[str]:
+            return {url}
+
+        pool = WorkerPool(resolver=resolve)
+        await pool.refresh_once()
+        await pool.update_capacity(url, "2.5", "16")
+
+        with self.assertLogs("dispatcher.worker_pool", level="WARNING"):
+            await pool.update_capacity(url, "nan", "0")
+
+        state = (await pool.snapshot())[url]
+        self.assertEqual(2.5, state["weight"])
+        self.assertEqual(16, state["max_concurrent"])
+
     async def test_dns_failure_preserves_last_known_workers(self):
         should_fail = False
 

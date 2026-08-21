@@ -21,7 +21,7 @@ Worker 不消费 Kafka，也不向 Kafka 写结果；Dispatcher 负责结果发�
 
 不要在 7 台机器上各自执行 `docker network create nexusai-runtime` 后期待 Dispatcher 发现全部 Worker；这会产生 7 个彼此隔离的本地网络。当前 Dispatcher 没有 `/register` 或心跳注册；未设置 `WORKER_ENDPOINTS` 时，它每 `WORKER_DISCOVERY_INTERVAL` 秒解析 `WORKER_SERVICE_HOST`，把 DNS 返回的每个 IP 当作 `http://IP:WORKER_SERVICE_PORT`。
 
-K8s 使用 `WORKER_SERVICE_HOST`；独立多服务器 Compose 使用 `WORKER_ENDPOINTS`。无论地址来自 DNS 还是静态列表，Dispatcher 都按本地最少在途请求选择 Worker。
+K8s 使用 `WORKER_SERVICE_HOST`；独立多服务器 Compose 使用 `WORKER_ENDPOINTS`。无论地址来自 DNS 还是静态列表，Dispatcher 都按本地 `in_flight / WORKER_CAPACITY_WEIGHT` 最小值选择 Worker；并列时轮询，达到 Worker 上报最大并发的节点不再接收新请求。
 
 ```text
 Dispatcher
@@ -59,6 +59,10 @@ WORKER_AUTH_TOKEN=replace-with-a-long-random-secret
 
 # 本次 28 Worker、Topic 总吞吐约 110 条/秒的实测建议值
 WORKER_MAX_CONCURRENT=8
+WORKER_CAPACITY_WEIGHT_1=1.0
+WORKER_CAPACITY_WEIGHT_2=1.0
+WORKER_CAPACITY_WEIGHT_3=1.0
+WORKER_CAPACITY_WEIGHT_4=1.0
 WORKER_DRAIN_DELAY=5
 WORKER_SHUTDOWN_TIMEOUT=90
 
@@ -175,6 +179,7 @@ docker compose logs -f dispatcher1 dispatcher2
 |---|---|---|---|
 | `WORKER_AUTH_TOKEN` | 是 | Secret | 校验 Dispatcher 请求；所有 Dispatcher 使用同一值 |
 | `WORKER_MAX_CONCURRENT` | 是 | `8` | 单 Worker 同时处理的最大请求数 |
+| `WORKER_CAPACITY_WEIGHT_1` 至 `_4` | 是 | `1.0` | 本机 4 个 Worker 的相对容量权重；容器内统一映射为 `WORKER_CAPACITY_WEIGHT` |
 | `WORKER_DRAIN_DELAY` | 否 | `5` | 收到 SIGTERM 后等待服务发现传播的秒数 |
 | `WORKER_SHUTDOWN_TIMEOUT` | 否 | `90` | 等待在途推理完成的最长秒数 |
 | `TRITON_SERVER`、`TRITON_SERVER_VLM` | 是 | 对应 Triton `host:8001` | 每个 Worker 的推理后端 |
@@ -184,6 +189,8 @@ docker compose logs -f dispatcher1 dispatcher2
 | `MODEL_TIMEOUT`、`VLM_TIMEOUT`、`VECTOR_TIMEOUT` | 否 | `5` | 各推理阶段超时，单位秒 |
 
 `WORKER_MAX_CONCURRENT=8` 的依据：在 4 Worker、16 条/秒、5 分钟测试中，平均端到端耗时 1.435 秒、P95 1.689 秒、最大 1.903 秒、429 为 0。按 28 Worker、Topic 总写入约 110 条/秒估算，每个 Worker 平均接收约 3.93 条/秒；8 个并发槽位可提供余量。不同 GPU、模型、EOS 下载性能或图片尺寸改变后，应重新压测。现有 `k8s/headless-dispatcher.yaml` 示例仍配置为 `16`，正式切换前应按目标模型压测结果统一该值。
+
+容量权重以同一模型、图片集和并发条件下的稳定吞吐量计算：`该 GPU 每秒完成数 / T4 每秒完成数`。例如 T4 为 `1.0`，某 GPU 稳定吞吐是 T4 的 1.8 倍，则对应 Worker 配置 `1.8`。不要直接使用显存大小或理论算力换算；新增 GPU 型号应先压测，再逐台滚动更新 Worker。
 
 ## 4. 正式环境 A：K8s 集群
 

@@ -148,6 +148,11 @@ class WorkerClient:
                 async with self._session.post(
                     f"{url}/process", data=raw, headers=headers
                 ) as response:
+                    await self.pool.update_capacity(
+                        url,
+                        response.headers.get("X-Worker-Weight"),
+                        response.headers.get("X-Worker-Max-Concurrent"),
+                    )
                     if response.status == 200:
                         worker_id = (
                             response.headers.get("X-Worker-ID", "").strip() or url
