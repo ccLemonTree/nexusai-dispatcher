@@ -1,5 +1,7 @@
 # 双生产环境部署说明（K8s 与 Docker Compose）
 
+[TOC]
+
 本说明覆盖两个独立项目：
 
 - `NexusAi`：无状态 HTTP 推理 Worker 与 Triton。
@@ -9,7 +11,7 @@ Worker 不消费 Kafka，也不向 Kafka 写结果；Dispatcher 负责结果发�
 
 ## 1. 先确定部署边界
 
-`docker compose` 创建的 `nexusai-runtime` 网络和 Docker 内置 DNS **只在一台服务器内有效**。
+`docker-compose` 创建的 `nexusai-runtime` 网络和 Docker 内置 DNS **只在一台服务器内有效**。
 
 因此应按部署范围选择服务发现方式：
 
@@ -77,15 +79,15 @@ EOS_SECRET_KEY=replace-with-secret
 
 ```bash
 cd /path/to/NexusAi
-docker compose config
-docker compose up -d --build
-docker compose ps
+docker-compose config
+docker-compose up -d --build
+docker-compose ps
 ```
 
 检查 Worker readiness：
 
 ```bash
-docker compose exec nexusai-worker1 python -c \
+docker-compose exec nexusai-worker1 python -c \
   "import urllib.request; print(urllib.request.urlopen('http://localhost:8080/ready').read().decode())"
 ```
 
@@ -140,10 +142,10 @@ WORKER_METRICS_RETENTION_DAYS=3
 启动两个 Active-Active Dispatcher：
 
 ```bash
-docker compose config
-docker compose up -d --build
-docker compose ps
-docker compose logs -f dispatcher1 dispatcher2
+docker-compose config
+docker-compose up -d --build
+docker-compose ps
+docker-compose logs -f dispatcher1 dispatcher2
 ```
 
 两个 Dispatcher 必须使用同一个 `KAFKA_CONSUMER_GROUP`。Kafka 会自动分配分区；40 个分区、2 个 Dispatcher 时通常各处理 20 个分区。
@@ -222,13 +224,13 @@ WORKER_ENDPOINTS=http://worker-host-01.internal:8081,http://worker-host-01.inter
 
 ```bash
 # 每一台 Worker 服务器的 NexusAi 目录
-docker compose -f docker-compose.yml -f docker-compose.multihost.yml up -d --no-build
+docker-compose -f docker-compose.yml -f docker-compose.multihost.yml up -d
 
 # Dispatcher 所在服务器的 NexusAi-Dispatcher 目录
-docker compose -f docker-compose.yml -f docker-compose.multihost.yml up -d --no-build
+docker-compose -f docker-compose.yml -f docker-compose.multihost.yml up -d
 ```
 
-Worker 覆盖文件将本机 4 个 Worker 分别暴露为 `8081` 到 `8084`；Dispatcher 覆盖文件只创建本机 Docker 网络，真正的跨主机访问完全由 `WORKER_ENDPOINTS` 处理。将 `.env.example` 的 28 个地址模板替换为实际内网 IP 或 DNS，并在两个 Dispatcher 使用相同的 `.env`。`--no-build` 强制使用本机已有镜像；仅首次安装或镜像升级时才单独执行 `docker compose build`。防火墙只允许 Dispatcher 服务器访问每台 Worker 的 `8081-8084` 端口。
+Worker 覆盖文件将本机 4 个 Worker 分别暴露为 `8081` 到 `8084`；Dispatcher 覆盖文件只创建本机 Docker 网络，真正的跨主机访问完全由 `WORKER_ENDPOINTS` 处理。将 `.env.example` 的 28 个地址模板替换为实际内网 IP 或 DNS，并在两个 Dispatcher 使用相同的 `.env`。`--no-build` 强制使用本机已有镜像；仅首次安装或镜像升级时才单独执行 `docker-compose build`。防火墙只允许 Dispatcher 服务器访问每台 Worker 的 `8081-8084` 端口。
 
 `WORKER_ENDPOINTS` 是启动时读取的固定列表：增删 Worker 后需要修改 Dispatcher 环境变量并重启 Dispatcher；Worker 自己不向 Dispatcher 注册。仅配置 7 个服务器 IP、但不提供 Worker 级别的端口或 IP，无法准确调度到 28 个 Worker。
 
@@ -262,16 +264,212 @@ SIGTERM
 
 ```bash
 # 查看两个 Dispatcher 的分区分配和 Worker 调度日志
-docker compose logs --tail=200 dispatcher1 dispatcher2
+docker-compose logs --tail=200 dispatcher1 dispatcher2
 
 # 查看 Worker readiness
-docker compose ps
+docker-compose ps
 
 # 验证 Compose 配置已解析
-docker compose config
+docker-compose config
 
 # 查看每天的 Worker 调用统计
 find data/worker-metrics -name 'worker_calls_*.csv' -print
 ```
 
 结果 Topic 消费者必须按 `taskId=topic:partition:offset` 去重。系统是至少一次语义：结果已写 Kafka、但输入 offset 尚未提交时发生 Dispatcher 崩溃，该任务会被重新处理或重新发布结果。
+
+## 8. Dispatcher：拉取代码、构建镜像与滚动更新
+
+本节适用于独立 Compose 服务器上的两个 Dispatcher。生产多机环境必须同时加载基础 Compose 文件和多机覆盖文件；只加载 `docker-compose.multihost.yml` 不包含服务定义，不能单独使用。
+
+以下命令使用 Docker Compose v2 的 `docker-compose`。若服务器安装的是旧命令，将命令中的 `docker-compose` 替换为 `docker-compose` 即可。
+
+### 8.1 首次准备
+
+在 Dispatcher 服务器克隆代码，并创建只保存在服务器上的 `.env`：
+
+```bash
+git clone <仓库地址> /ai/chen/code/kafka
+cd /ai/chen/code/kafka
+git switch codex/dispatcher-worker-decoupling
+cp .env.example .env
+```
+
+在 `.env` 填写 Kafka、`WORKER_ENDPOINTS` 和 `WORKER_AUTH_TOKEN` 等生产值。`.env` 含 Secret，不要提交到仓库；两个 Dispatcher 必须使用同一份配置。
+
+确认 Compose 合并后能解析出两个服务：
+
+```bash
+docker-compose --env-file .env \
+  -f docker-compose.yml \
+  -f docker-compose.multihost.yml \
+  config --services
+```
+
+预期输出包含：
+
+```text
+dispatcher1
+dispatcher2
+```
+
+### 8.2 拉取已发布代码
+
+执行前先检查本机是否有未提交的受 Git 管理文件。`.env` 通常被忽略，不会出现在这里。
+
+```bash
+cd /ai/chen/code/kafka
+git status --short
+git switch codex/dispatcher-worker-decoupling
+git pull --ff-only origin codex/dispatcher-worker-decoupling
+git log -1 --oneline
+```
+
+若 `git status --short` 显示需要保留的受 Git 管理改动，先处理这些改动再拉取；不要用 `git reset --hard` 覆盖生产配置。
+
+### 8.3 只构建镜像，不启动或重启容器
+
+下列命令只会按当前 Compose 的 `build` 与 `image` 配置生成新镜像；正在运行的 Dispatcher 不会被停止，也不会自动切换到新镜像。
+
+```bash
+docker-compose --env-file .env \
+  -f docker-compose.yml \
+  -f docker-compose.multihost.yml \
+  build dispatcher1 dispatcher2
+```
+
+构建后可查看 Compose 使用的镜像：
+
+```bash
+docker-compose --env-file .env \
+  -f docker-compose.yml \
+  -f docker-compose.multihost.yml \
+  images
+```
+
+### 8.4 使新镜像滚动生效
+
+不要使用 `docker restart`：它只会重启旧容器，不能切换到刚构建的新镜像。一次只重建一个 Dispatcher，另一个会继续消费 Kafka。
+
+先重建 `dispatcher1`：
+
+```bash
+docker-compose --env-file .env \
+  -f docker-compose.yml \
+  -f docker-compose.multihost.yml \
+  up -d --no-deps --force-recreate dispatcher1
+
+docker logs --tail 100 nexusai-dispatcher1
+```
+
+确认日志出现 Kafka 分区分配以及 `NexusAi Dispatcher started` 后，再重建 `dispatcher2`：
+
+```bash
+docker-compose --env-file .env \
+  -f docker-compose.yml \
+  -f docker-compose.multihost.yml \
+  up -d --no-deps --force-recreate dispatcher2
+
+docker logs --tail 100 nexusai-dispatcher2
+```
+
+两个实例使用同一个 Consumer Group，单实例重建会触发短暂 Kafka rebalance。尚未提交 offset 的消息会重新消费，不会因此丢失。
+
+### 8.5 更新后检查
+
+```bash
+docker-compose --env-file .env \
+  -f docker-compose.yml \
+  -f docker-compose.multihost.yml \
+  ps
+
+docker logs --tail 200 nexusai-dispatcher1
+docker logs --tail 200 nexusai-dispatcher2
+```
+
+若本次版本包含并列 Worker 的轮询调度，可在容器内确认运行时代码：
+
+```bash
+docker exec nexusai-dispatcher1 python -c \
+  "from dispatcher.worker_pool import WorkerPool; import inspect; print(inspect.getsource(WorkerPool.reserve))"
+```
+
+输出应包含 `lowest`、`tied` 和 `_tie_cursor`；这表示 Dispatcher 先选最少 in-flight Worker，并在并列时轮流选择。
+
+### 8.6 nexusai和triton重启
+
+先优雅停止 Worker，让在途请求完成：
+
+```bash
+docker-compose --env-file .env \
+  -f docker-compose.yml \
+  -f docker-compose.multihost.yml \
+  stop nexusai-worker1
+```
+
+重建 Triton：
+
+```bash
+docker-compose --env-file .env \
+  -f docker-compose.yml \
+  -f docker-compose.multihost.yml \
+  up -d --no-deps --force-recreate triton-server1
+```
+
+等待 Triton 完成模型加载并变为 `healthy`：
+
+```bash
+docker inspect -f '{{.State.Health.Status}}' triton-server1
+```
+
+确认输出 `healthy` 后，启动新 Worker：
+
+```bash
+docker-compose --env-file .env \
+  -f docker-compose.yml \
+  -f docker-compose.multihost.yml \
+  up -d --no-deps --force-recreate nexusai-worker1
+```
+
+确认：
+
+```bash
+docker exec nexusai-worker1 python -c \
+  "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/ready', timeout=3).read().decode())"
+```
+
+返回 `{"status": "ready"}` 后，才处理下一组 `worker2 + triton2`，再到 `3`、`4`。7 台服务器同样全局一次只处理一组。
+
+自动重启脚本：
+
+[rolling_restart_worker_pairs.sh](.\scripts\rolling_restart_worker_pairs.sh)
+
+[rolling-restart.conf.example](.\scripts\rolling-restart.conf.example)
+
+```bash
+cp scripts/rolling-restart.conf.example scripts/rolling-restart.conf
+```
+
+在 `rolling-restart.conf` 配置：
+
+```bash
+SERVERS=(服务器IP1 服务器IP2 ...)
+RESTART_PAIRS=(1 2 3 4)
+```
+
+先测试，不会连接 SSH、不会重启：
+
+```bash
+bash scripts/rolling_restart_worker_pairs.sh \
+  --config scripts/rolling-restart.conf \
+  --dry-run
+```
+
+正式执行：
+
+```bash
+bash scripts/rolling_restart_worker_pairs.sh \
+  --config scripts/rolling-restart.conf
+```
+
+每组顺序固定为：`Worker 摘流停止 → Triton 重建并等待 healthy → Worker 启动并等待 ready`。任一组失败会停止后续重启；全局一次只处理一个 GPU 服务组。配置文件已加入 `.gitignore`，不会误提交内网 IP 或认证信息。
