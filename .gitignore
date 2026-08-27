@@ -2,5 +2,6 @@ __pycache__/
 *.py[cod]
 .env
 .venv/
+.idea/
 logs/
 data/worker-metrics/

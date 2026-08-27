@@ -1,0 +1,223 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: nexusai-worker
+  namespace: ai
+spec:
+  clusterIP: None
+  selector:
+    nexusai-role: worker
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nexusai-worker-t4
+  namespace: ai
+spec:
+  replicas: 28
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: nexusai-worker-t4
+  template:
+    metadata:
+      labels:
+        app: nexusai-worker-t4
+        nexusai-role: worker
+    spec:
+      terminationGracePeriodSeconds: 120
+      imagePullSecrets:
+        - name: aisf-regcred-gray
+      nodeSelector:
+        gpu.model: t4
+        triton: "on"
+      tolerations:
+        - key: gpu
+          operator: Equal
+          value: dedicated
+          effect: NoSchedule
+        - key: dedicated
+          operator: Equal
+          value: gpu
+          effect: NoSchedule
+        - key: gpu.role
+          operator: Equal
+          value: triton
+          effect: NoSchedule
+      containers:
+        - name: worker
+          image: aisfh5.com:9091/nexusai/nexusai-inference:v20260821180254
+          imagePullPolicy: IfNotPresent
+          command: ["python", "worker_main.py"]
+          workingDir: /app
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: WORKER_MAX_CONCURRENT
+              value: "8"
+            - name: WORKER_CAPACITY_WEIGHT
+              value: "1"
+            - name: TRITON_SERVER
+              value: "127.0.0.1:8001"
+            - name: TRITON_SERVER_VLM
+              value: "127.0.0.1:8001"
+            - name: TRITON_SERVER_SAM3
+              value: "127.0.0.1:8001"
+          volumeMounts:
+            - name: runtime-env
+              mountPath: /app/.env
+              subPath: .env
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests:
+              cpu: "1"
+              memory: 4Gi
+            limits:
+              cpu: "2"
+              memory: 8Gi
+        - name: triton
+          image: aisfh5.com:9091/triton-server/triton-server-nvidia:25.11-sam3-lpr
+          imagePullPolicy: IfNotPresent
+          args:
+            - tritonserver
+            - --model-repository=/models
+            - --model-control-mode=explicit
+            - --load-model=fastvlm_fire
+            - --load-model=yolov26det_firemiddle
+          ports:
+            - name: triton-http
+              containerPort: 8000
+            - name: triton-grpc
+              containerPort: 8001
+          startupProbe:
+            httpGet:
+              path: /v2/health/ready
+              port: triton-http
+            periodSeconds: 10
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              path: /v2/health/ready
+              port: triton-http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "2"
+              memory: 16Gi
+              nvidia.com/gpu: "1"
+            limits:
+              cpu: "2"
+              memory: 16Gi
+              nvidia.com/gpu: "1"
+          volumeMounts:
+            - name: models
+              mountPath: /models
+              subPath: chen/code/huggingface/aiseefor_model
+              readOnly: true
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: runtime-env
+          secret:
+            secretName: nexusai-runtime-env
+        - name: models
+          persistentVolumeClaim:
+            claimName: nfs-pvc-ai
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 3Gi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: nexusai-worker-pdb
+  namespace: ai
+spec:
+  minAvailable: 80%
+  selector:
+    matchLabels:
+      nexusai-role: worker
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nexusai-dispatcher
+  namespace: ai
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: nexusai-dispatcher
+  template:
+    metadata:
+      labels:
+        app: nexusai-dispatcher
+    spec:
+      imagePullSecrets:
+        - name: aisf-regcred-gray
+      containers:
+        - name: dispatcher
+          image: aisfh5.com:9091/nexusai/nexusai-dispatcher:v20260821180134
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DISPATCHER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          volumeMounts:
+            - name: runtime-env
+              mountPath: /app/.env
+              subPath: .env
+              readOnly: true
+            - name: metrics
+              mountPath: /app/data/worker-metrics
+              subPath: chen/code/nexusai-dispatcher-metrics
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+      volumes:
+        - name: runtime-env
+          secret:
+            secretName: nexusai-runtime-env
+        - name: metrics
+          persistentVolumeClaim:
+            claimName: nfs-pvc-ai
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: nexusai-dispatcher-pdb
+  namespace: ai
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: nexusai-dispatcher
