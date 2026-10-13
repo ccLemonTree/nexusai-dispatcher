@@ -295,6 +295,8 @@ async def run_dispatcher() -> None:
         )
 
         paused = False
+        partitions: deque[TopicPartition] = deque()
+        empty_polls = 0
         while not _shutdown.is_set():
             if state.rebalancing:
                 await asyncio.sleep(0.1)
@@ -315,10 +317,32 @@ async def run_dispatcher() -> None:
                 )
                 continue
 
+            assigned = consumer.assignment()
+            if set(partitions) != assigned:
+                partitions = deque(sorted(assigned))
+                empty_polls = 0
+            if not partitions:
+                await asyncio.sleep(0.1)
+                continue
+
+            # Bound each partition's turn instead of draining Kafka buffers in order.
+            partition = partitions[0]
+            partitions.rotate(-1)
             batches = await consumer.getmany(
-                timeout_ms=1000,
-                max_records=MAX_CONCURRENT - len(pending),
+                partition,
+                timeout_ms=0,
+                max_records=min(
+                    MAX_CONCURRENT - len(pending),
+                    max(1, MAX_CONCURRENT // len(partitions)),
+                ),
             )
+            if not batches:
+                empty_polls += 1
+                if empty_polls >= len(partitions):
+                    await asyncio.sleep(0.1)
+                    empty_polls = 0
+                continue
+            empty_polls = 0
             for partition, messages in batches.items():
                 tracker = trackers.setdefault(partition, PartitionTracker())
                 for message in messages:

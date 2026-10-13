@@ -204,5 +204,119 @@ class BackpressureTest(unittest.TestCase):
         self.assertFalse(consumer_module._next_pause_state(360, True))
 
 
+class PartitionFairnessTest(unittest.IsolatedAsyncioTestCase):
+    async def run_backlogged_dispatcher(
+        self, partition_count, capacity, active=None, stop_after=None,
+        reassign_to=None,
+    ):
+        partitions = [TopicPartition("input", i) for i in range(partition_count)]
+        remaining = {p: 1600 if active is None or p.partition in active else 0
+                     for p in partitions}
+        offsets = dict.fromkeys(partitions, 0)
+        received = []
+        shutdown = asyncio.Event()
+
+        async def no_op(*_args):
+            return None
+
+        class Consumer:
+            def __init__(self, **_kwargs):
+                self.reassigned = False
+
+            def subscribe(self, _topics, listener):
+                self.listener = listener
+
+            async def start(self):
+                await self.listener.on_partitions_assigned(set(partitions))
+
+            def assignment(self):
+                return set(partitions)
+
+            def pause(self, *_partitions):
+                pass
+
+            def resume(self, *_partitions):
+                pass
+
+            async def getmany(self, *selected, timeout_ms, max_records):
+                if reassign_to is not None and not self.reassigned:
+                    self.reassigned = True
+                    await self.listener.on_partitions_revoked(set(partitions))
+                    partitions[:] = [TopicPartition("input", i) for i in reassign_to]
+                    remaining.update(dict.fromkeys(partitions, 1600))
+                    offsets.update(dict.fromkeys(partitions, 0))
+                    await self.listener.on_partitions_assigned(set(partitions))
+                    return {}
+                # Mirror aiokafka's insertion-order draining of buffered partitions.
+                batches = {}
+                for p in selected or partitions:
+                    count = min(max_records, remaining[p])
+                    if count:
+                        batches[p] = [SimpleNamespace(
+                            topic=p.topic, partition=p.partition, offset=offset,
+                            value=b'{"id": 1}',
+                        ) for offset in range(offsets[p], offsets[p] + count)]
+                        offsets[p] += count
+                        remaining[p] -= count
+                        max_records -= count
+                    if max_records == 0:
+                        break
+                return batches
+
+            commit = stop = no_op
+
+        class Workers:
+            start = close = no_op
+
+            async def process(self, _raw, task_id):
+                received.append(task_id)
+                if len(received) == (stop_after or capacity):
+                    shutdown.set()
+                return {"id": 1}
+
+        pool = SimpleNamespace(start=no_op, stop=no_op)
+        with (
+            patch.object(consumer_module, "AIOKafkaConsumer", Consumer),
+            patch.object(consumer_module, "WorkerPool", lambda: pool),
+            patch.object(consumer_module, "WorkerClient", lambda _pool: Workers()),
+            patch.object(consumer_module, "_register_signals", lambda: None),
+            patch.object(consumer_module, "_shutdown", shutdown),
+            patch.object(consumer_module, "MAX_CONCURRENT", capacity),
+            patch.object(consumer_module, "LOW_WATERMARK", capacity - 1),
+            patch.object(consumer_module, "send_result", no_op),
+            patch.object(consumer_module, "stop_producer", no_op),
+        ):
+            await asyncio.wait_for(consumer_module.run_dispatcher(), timeout=5)
+        return [int(task_id.split(":")[1]) for task_id in received]
+
+    async def test_all_backlogged_partitions_share_first_in_flight_window(self):
+        received = await self.run_backlogged_dispatcher(20, 180)
+
+        self.assertEqual(set(range(20)), set(received))
+        self.assertEqual([9] * 20, [received.count(p) for p in range(20)])
+
+    async def test_small_window_rotates_instead_of_refilling_first_partition(self):
+        received = await self.run_backlogged_dispatcher(20, 3)
+
+        self.assertEqual([0, 1, 2], received)
+
+    async def test_rotation_continues_when_completed_tasks_free_slots(self):
+        received = await self.run_backlogged_dispatcher(20, 3, stop_after=23)
+
+        self.assertEqual(list(range(20)) + [0, 1, 2], received)
+
+    async def test_empty_partitions_do_not_waste_available_slots(self):
+        received = await self.run_backlogged_dispatcher(20, 180, active={7})
+
+        self.assertEqual([7] * 180, received)
+
+    async def test_reassignment_rotates_only_newly_assigned_partitions(self):
+        received = await self.run_backlogged_dispatcher(
+            20, 6, reassign_to=[40, 41],
+        )
+
+        self.assertEqual([40] * 3 + [41] * 3, received)
+
+
 if __name__ == "__main__":
     unittest.main()
